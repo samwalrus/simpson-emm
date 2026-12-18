@@ -1,0 +1,351 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage{natbib}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage{enumitem}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!60!black,
+  citecolor=blue!60!black,
+  urlcolor=blue!60!black
+}
+
+\newtheorem{proposition}{Proposition}
+\newtheorem{corollary}{Corollary}
+
+\newcommand{\Qrev}{Q_{\mathrm{Rev}}}
+\newcommand{\Qshift}{Q_{\mathrm{Shift}}}
+\newcommand{\Qconv}{Q^{\mathrm{sqrt}}_{\mathrm{conv}}}
+\newcommand{\SE}{\mathrm{SE}}
+\newcommand{\Var}{\mathrm{Var}}
+
+\title{\textbf{When the Whole Disagrees with Its Parts:\\Exceptional Model Mining as a Diagnostic for Simpson's Paradox}}
+
+\author{
+  Samuel R. Neaves\thanks{ORCID: \href{https://orcid.org/0000-0002-4064-3794}{0000-0002-4064-3794}. Companion code, unit tests, and reproducible diagnostic scripts are provided in the companion archive (\texttt{simpson\_emm.py}).}\\
+  Cardiff University, Cardiff, United Kingdom
+}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+When an analyst fits a linear regression $Y \sim X$ across a dataset, how can they discover that the aggregate trend may be distorted—exaggerated, obscured, or reversed in sign—by \textbf{Simpson's Paradox} or the broader \textbf{amalgamation paradox} \citep{good1987amalgamation} when the responsible grouping structure is unknown? Standard regression Exceptional Model Mining (EMM) searches for interpretable subgroups whose local slope departs from the global trend. Because of this, \emph{standard EMM is already a natural exploratory warning system for aggregation paradoxes}: when an aggregate slope disagrees with its constituent parts, standard EMM surfaces top-$k$ subgroups whose slopes depart from or oppose the pooled line.
+
+We investigate three research questions: (RQ1) how effectively conventional top-$k$ regression EMM flags potential aggregation paradoxes out of the box—and how well its top-$k$ reversal signatures separate paradoxes from ordinary effect modification; (RQ2) whether checking the \emph{complement} $\neg S$ alongside each subgroup $S$ yields unit-free EMM measures targeting both classical sign reversals ($\Qrev$) and the general Good--Mittal amalgamation paradox ($\Qshift$), including composite conjunctive partitions missed by single-column scans; and (RQ3) how to calibrate global search alerts across a \emph{composite} no-amalgamation null where groups may differ in intercept or exposure without inducing population distortion. Starting from an exact algebraic decomposition of the pooled OLS slope (Proposition~\ref{prop:decomp}), we prove that under pure effect modification with balanced exposure, $\hat{\beta}_D$ lies strictly inside $[\min(\hat{\beta}_S, \hat{\beta}_{\neg S}), \max(\hat{\beta}_S, \hat{\beta}_{\neg S})]$—making both $\Qrev$ and $\Qshift$ identically zero. We further show that naive residual permutation fails dramatically (99\%--100\% false alarms) under pure group-intercept shifts with balanced exposure, and cure it via a \textbf{composite-null Intersection--Union permutation test} ($p_{\mathrm{amalg}} = \max(p_{\mathrm{resid}}, p_{\mathrm{exp}})$) evaluated in six matrix--vector products.
+
+Across 13 controlled regimes and a scaling sweep up to 7,850 depth-2 partitions, IUT-calibrated $\Qshift$ cuts pure-intercept-shift false alarms from 99\%--100\% down to 2\%--6\%, holds pure-exposure-shift false alarms at 6\% (where exposure-only permutation fires 100\%), reduces ordinary effect modification alerts to \textbf{0.0\%}, and maintains $\le 4\%$ false alarms at 7,850 partitions—while achieving \textbf{100.0\% detection} across 3-group Simpson's Paradox, hidden-group proxies, and depth-2 composite conjunctions ($a_1 \wedge a_2$, where single-column scans score 0\% and both $\Qrev$ and $\Qshift$ achieve 100\% exact rank-1 recovery). On Palmer Penguins with \texttt{species} \emph{deleted}, depth-2 EMM reconstructs the hidden Gentoo species via \texttt{island=Biscoe $\wedge$ flipper\_length>209.4} ($p_{\mathrm{amalg}} = 0.002$), and after mixed-effects species adjustment, $\Qshift$ flags nested sexual-dimorphism attenuation ($p_{\mathrm{amalg}} = 0.002$). Across six real-world datasets, pairing $p_{\mathrm{amalg}}$ with practical effect size ($w_B$ and $|\hat{\beta}_{\mathrm{within}} - \hat{\beta}_D|$) delivers interpretable aggregation alerts while underscoring why flagged partitions still require causal inspection before adjustment.
+\end{abstract}
+
+\section{Introduction}
+
+Simpson's Paradox is most famously illustrated by a complete sign reversal: an aggregate trend across an entire dataset points in one direction while the trend inside every constituent subpopulation points in the opposite direction \citep{simpson1951interpretation,blyth1972simpson,pearl2014comment}. Yet a sign reversal is only the most dramatic special case. In the statistical literature, \citet{good1987amalgamation} formalize the broader \textbf{amalgamation paradox}—identified by \citet{sprenger2021simpson} as the most general form of Simpson's Paradox—which occurs whenever the aggregate relationship $\beta_D$ falls \emph{strictly outside} the range $[\min(\beta_S, \beta_{\neg S}),\,\max(\beta_S, \beta_{\neg S})]$ of its subpopulation relationships (Table~\ref{tab:amalg_taxonomy}). An aggregate trend that is severely exaggerated, masked, or entirely induced by between-group confounding can mislead an analyst just as seriously as a reversal, whereas ordinary effect modification keeps the aggregate slope \emph{inside} the subgroup range.
+
+\begin{table}[t!]
+  \centering
+  \caption{\textbf{Taxonomy of aggregation behavior in linear regression} \citep{good1987amalgamation,sprenger2021simpson}. In the first four rows, the pooled slope $\beta_D$ lies strictly outside $[\min(\beta_S, \beta_{\neg S}), \max(\beta_S, \beta_{\neg S})]$ (an amalgamation paradox); in the last row, $\beta_D$ lies inside the subgroup range (ordinary effect modification).}
+  \label{tab:amalg_taxonomy}
+  \footnotesize
+  \setlength{\tabcolsep}{5pt}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{@{}cccccl@{}}
+    \toprule
+    \textbf{Pooled $\beta_D$} & \textbf{Group $S$ ($\beta_S$)} & \textbf{Comp.\ $\neg S$ ($\beta_{\neg S}$)} & \textbf{Outside range?} & \textbf{Target measure} & \textbf{Interpretation} \\
+    \midrule
+    $+0.8$ & $-0.3$ & $-0.5$ & Yes & $\Qrev$ \& $\Qshift$ & Classical Simpson sign reversal \\
+    $+0.8$ & $+0.1$ & $+0.2$ & Yes & $\Qshift$ & Aggregation exaggerates relationship \\
+    $+0.1$ & $+0.7$ & $+0.9$ & Yes & $\Qshift$ & Aggregation obscures relationship \\
+    $+0.8$ & $0.0$ & $0.0$ & Yes & $\Qshift$ & Spurious pooled trend (vanishes within groups) \\
+    \midrule
+    $+0.8$ & $+0.2$ & $+1.4$ & No & Neither (0) & Ordinary effect modification (heterogeneity) \\
+    \bottomrule
+  \end{tabular}%
+  }
+\end{table}
+
+When the responsible grouping variable is known, stratified or linear mixed-effects models readily separate within-group and between-group trends \citep{laird1982random,bates2015fitting}. The harder practical question comes earlier: \emph{can Exceptional Model Mining (EMM) automatically alert an analyst that an apparent relationship in aggregated data may be misleading when the grouping structure is unknown?}
+
+\textbf{Exceptional Model Mining (EMM)} searches symbolic subgroup descriptions $r = (a_1 \wedge \dots \wedge a_\ell)$ to return a ranked top-$k$ list of interpretable subgroups whose local model (here, the linear slope $\hat{\beta}_S$ of $Y \sim X$) departs markedly from the global model $\hat{\beta}_D$ \citep{leman2008exceptional,duivesteijn2016exceptional}. This makes standard regression EMM an immediately appealing exploratory warning system: if the aggregate slope disagrees with its constituent subpopulations, EMM is built to surface those disagreeing subgroups automatically.
+
+On the classic Palmer Penguins dataset (\texttt{bill\_depth\_mm $\sim$ bill\_length\_mm}, pooled slope $\hat{\beta}_D = -0.082$\,mm/mm; \citealp{gorman2014ecological}), running standard regression EMM out of the box confirms this intuition directly (Table~\ref{tab:penguins_rq1}): all five top-ranked subgroups have positive slopes opposite to the negative global line, and inspecting each rule's complement $\neg S$ reveals that \emph{three of the top five rules reverse sign on both sides of the partition}. Even an analyst who knew nothing about penguin species would immediately be alerted that the negative aggregate trend hides a major aggregation issue.
+
+At the same time, turning that exploratory insight into a reliable diagnostic raises three concrete questions:
+\begin{itemize}[leftmargin=1.4em]
+  \item \textbf{RQ1 (Conventional EMM Signatures):} Does Simpson's Paradox produce recognizable patterns in conventional top-$k$ regression EMM—multiple global--local sign flips, two-sided complement reversals, and cross-attribute proxy convergence—and how well do those top-$k$ signatures distinguish aggregation paradoxes from ordinary effect modification?
+  \item \textbf{RQ2 (Purpose-Built Measures for Reversals and Amalgamation Paradoxes):} By checking the complement $\neg S$ alongside $S$, can we design unit-free EMM quality measures targeting \emph{both} classical reversals ($\Qrev$) and the broader Good--Mittal amalgamation paradox ($\Qshift$)—including multi-group ($K \ge 3$) confounding, non-reversing distortion, and composite conjunctive groupings ($a_1 \wedge a_2$) missed by single-column detectors?
+  \item \textbf{RQ3 (Composite-Null Calibration and Practical Workflow):} Can global permutation calibration control false alarms not only under simple linear nulls and large depth-2 search spaces, but also under \emph{composite nulls} where groups have large intercept shifts (with balanced exposure) or large exposure shifts (with identical intercepts) yet zero population amalgamation distortion—and how should statistical alerts be paired with practical effect size and causal verification?
+\end{itemize}
+
+\paragraph{Contributions.}
+First, we prove an exact algebraic decomposition of the pooled OLS slope across any binary partition $(S, \neg S)$ (Proposition~\ref{prop:decomp}), giving the linear-regression geometry of Good and Mittal's amalgamation paradox and proving that under pure effect modification with balanced exposure ($\bar{x}_S = \bar{x}_{\neg S}$), $\hat{\beta}_D$ lies strictly between $\hat{\beta}_S$ and $\hat{\beta}_{\neg S}$—making both $\Qrev$ and $\Qshift$ identically zero (Corollary~\ref{cor:em}). Second, we give equal prominence to two scale-invariant, complement-symmetric EMM measures—$\Qrev$ (classical sign reversal) and $\Qshift$ (general amalgamation shift)—computed across $M$ partitions in six matrix--vector products with HC3 standard errors \citep{mackinnon1985some}, and show why $\Qshift$ resolves a geometric blind spot of binary $\Qrev$ on $K \ge 3$ groups as well as non-reversing exaggeration and attenuation. Third, we identify a subtle calibration pitfall of naive residual permutation under pure group-intercept shifts ($X \perp W$, $\Delta \neq 0$) and solve it via a \textbf{composite-null Intersection--Union permutation test} ($p_{\mathrm{amalg}} = \max(p_{\mathrm{resid}}, p_{\mathrm{exp}})$; \citealp{berger1982multiparameter}) that preserves arbitrary group intercept structure in the exposure-permutation branch. Fourth, across 13 controlled regimes (including composite-null stress tests and a search-space sweep up to 7,850 depth-2 partitions) and six real-world datasets (including hidden-species reconstruction on Palmer Penguins and Fisher's Iris), we map the sensitivity, false-alarm control, practical effect-size reporting, and causal boundaries (Berkson colliders) of EMM as an aggregation diagnostic.
+
+\section{Related Work}
+
+\paragraph{Exceptional Model Mining.}
+EMM generalizes Subgroup Discovery from 1D target shifts to complex local models such as linear regression slopes, correlation matrices, and Bayesian networks \citep{leman2008exceptional,duivesteijn2016exceptional}. Standard regression EMM (e.g., the slope target concept in Cortana; \citealp{duivesteijn2016exceptional}) scores one-sided departures $|\hat{\beta}_S - \hat{\beta}_D|$ weighted by subgroup size or exposure variance. While well suited for finding effect modifiers, one-sided scoring does not directly separate a partition whose complement moves in the \emph{opposite} direction (ordinary effect modification) from an amalgamation paradox where \emph{both} $S$ and $\neg S$ lie on the \emph{same} side of $\hat{\beta}_D$. Our exact depth-2 vectorized implementation evaluates the identical candidate space as exhaustive EMM over discretized attributes while enabling fast 500-replicate global permutation calibration.
+
+\paragraph{Automated Discovery of Simpson's and Amalgamation Paradoxes.}
+\citet{good1987amalgamation} established the geometric theory of the amalgamation paradox in contingency tables (see \citealp{sprenger2021simpson} for a modern synthesis). Algorithmic discovery began with \citet{fabris1999discovering} for discrete contingency tables, followed by continuous-trend automated detection pipelines across individual attributes by \citet{alipourfard2018can} and \citet{xu2018detecting}. Most recently, \citet{yang2025finding} addressed multidimensional Simpson's paradox mining by formalizing equivalence-based redundancy (sibling-child, separator, and statistic equivalence) across large sets of discovered paradoxes. Our work complements this literature in four ways: (i)~we connect paradox diagnosis directly to \emph{conjunctive EMM search} ($a_1 \wedge a_2$), uncovering composite or latent partitions that no single column isolates; (ii)~we unify classical sign reversals ($\Qrev$) and general Good--Mittal amalgamation shifts ($\Qshift$) via an exact pooled-slope decomposition; (iii)~we calibrate the global search maximum against a \emph{composite} no-amalgamation null via an intersection--union permutation test \citep{berger1982multiparameter,phipson2010permutation,winkler2014permutation}; and (iv)~we benchmark both conventional top-$k$ EMM signatures and purpose-built two-sided measures head-to-head.
+
+\paragraph{Causal Interpretation and Mixed-Effects Modeling.}
+As \citet{pearl2014comment} and \citet{hernan2020causal} emphasize, Simpson's Paradox is a statistical phenomenon whose resolution is causal: a reversing or shifting variable may be a \emph{confounder} (requiring stratification or mixed-effects adjustment; \citealp{laird1982random,bates2015fitting}) or a post-outcome \emph{collider} (where conditioning induces a spurious Berkson reversal). Accordingly, we position EMM strictly as a \textbf{diagnostic alert} prompting practical-magnitude and causal verification, with mixed-effects adjustment serving as the downstream step once confounding is confirmed.
+
+\section{Method: EMM as a Diagnostic for Simpson's Paradox}
+
+Let $\mathcal{D} = \{(w_i, x_i, y_i)\}_{i=1}^n$ contain $n$ observations with exposure $x_i \in \mathbb{R}$, response $y_i \in \mathbb{R}$, and symbolic descriptors $w_i$. Each candidate EMM rule $r = (a_1 \wedge \dots \wedge a_\ell)$ (depth $\ell \le 2$) defines a binary partition $(S, \neg S)$ with supports $p(S) = n_S/n$ and $p(\neg S) = n_{\neg S}/n = 1 - p(S)$, subgroup means $(\bar{x}_S, \bar{y}_S)$ and $(\bar{x}_{\neg S}, \bar{y}_{\neg S})$, within-part sums of squares $SS_{xx,S}, SS_{xx,\neg S}$, local OLS slopes $\hat{\beta}_S, \hat{\beta}_{\neg S}$, and pooled global slope $\hat{\beta}_D$.
+
+\subsection{Exact Pooled-Slope Decomposition and Why Effect Modification Differs}
+\label{sec:theory}
+
+\begin{proposition}[Algebraic Decomposition of the Pooled Slope]
+\label{prop:decomp}
+For any binary partition $(S, \neg S)$ of $\mathcal{D}$ with $SS_{xx,S} > 0$ and $SS_{xx,\neg S} > 0$, define the between-part exposure sum of squares $B_{xx} = n\,p(S)p(\neg S)(\bar{x}_S - \bar{x}_{\neg S})^2$ and cross-product $B_{xy} = n\,p(S)p(\neg S)(\bar{x}_S - \bar{x}_{\neg S})(\bar{y}_S - \bar{y}_{\neg S})$. Letting $SS_{xx,D} = SS_{xx,S} + SS_{xx,\neg S} + B_{xx}$ and $\hat{\beta}_{\mathrm{between}} = (\bar{y}_S - \bar{y}_{\neg S})/(\bar{x}_S - \bar{x}_{\neg S})$ when $\bar{x}_S \neq \bar{x}_{\neg S}$ (and $0$ otherwise), the global OLS slope decomposes identically as
+\begin{equation}
+  \hat{\beta}_D = w_S \hat{\beta}_S + w_{\neg S} \hat{\beta}_{\neg S} + w_B \hat{\beta}_{\mathrm{between}},
+  \label{eq:decomp}
+\end{equation}
+where $w_S = SS_{xx,S}/SS_{xx,D}$, $w_{\neg S} = SS_{xx,\neg S}/SS_{xx,D}$, and $w_B = B_{xx}/SS_{xx,D}$ are nonnegative weights summing to $1$.
+\end{proposition}
+\begin{proof}
+By standard ANOVA variance decomposition around group means, $SS_{xx,D} = SS_{xx,S} + SS_{xx,\neg S} + B_{xx}$ and $SS_{xy,D} = SS_{xy,S} + SS_{xy,\neg S} + B_{xy}$. Substituting $SS_{xy,S} = SS_{xx,S}\hat{\beta}_S$, $SS_{xy,\neg S} = SS_{xx,\neg S}\hat{\beta}_{\neg S}$, and $B_{xy} = B_{xx}\hat{\beta}_{\mathrm{between}}$ and dividing by $SS_{xx,D}$ yields \eqref{eq:decomp}.
+\end{proof}
+
+\begin{corollary}[Impossibility of Two-Sided Disagreement Under Balanced Exposure]
+\label{cor:em}
+Whenever exposure has equal mean on both sides of the partition ($\bar{x}_S = \bar{x}_{\neg S}$), $w_B = 0$ and $\hat{\beta}_D = w_S \hat{\beta}_S + (1 - w_S)\hat{\beta}_{\neg S}$ lies strictly in the closed interval $[\min(\hat{\beta}_S, \hat{\beta}_{\neg S}),\,\max(\hat{\beta}_S, \hat{\beta}_{\neg S})]$. Consequently, the two slope deviations $\hat{\beta}_S - \hat{\beta}_D$ and $\hat{\beta}_{\neg S} - \hat{\beta}_D$ cannot share the same strict sign; in particular, neither a two-sided sign reversal ($\operatorname{sign}(\hat{\beta}_S) = \operatorname{sign}(\hat{\beta}_{\neg S}) \neq \operatorname{sign}(\hat{\beta}_D)$) nor a two-sided same-direction shift ($\hat{\beta}_S, \hat{\beta}_{\neg S} > \hat{\beta}_D$ or $\hat{\beta}_S, \hat{\beta}_{\neg S} < \hat{\beta}_D$) can occur.
+\end{corollary}
+
+Figure~\ref{fig:geometry} visualizes Proposition~\ref{prop:decomp} and Corollary~\ref{cor:em}. Under \textbf{ordinary effect modification} (Figure~\ref{fig:geometry}a), $\hat{\beta}_D$ sits between $\hat{\beta}_S$ and $\hat{\beta}_{\neg S}$, so one side is steeper than $\hat{\beta}_D$ and the other is flatter. Under \textbf{Simpson's Paradox} (Figures~\ref{fig:geometry}b--c), a large between-part term $w_B \hat{\beta}_{\mathrm{between}}$ pulls $\hat{\beta}_D$ \emph{outside} the interval $[\min(\hat{\beta}_S, \hat{\beta}_{\neg S}), \max(\hat{\beta}_S, \hat{\beta}_{\neg S})]$, forcing \emph{both} parts to disagree with the whole in the same direction.
+
+\begin{figure}[t!]
+  \centering
+  \includegraphics[width=\textwidth]{../outputs/p1_fig1_geometry_vs_em.png}
+  \caption{\textbf{Geometry of Proposition~\ref{prop:decomp} and why two-sided shifts separate Simpson's Paradox from effect modification.} (a)~Ordinary effect modification with balanced $X$: $\hat{\beta}_D = +0.73$ lies strictly between $\hat{\beta}_S = +1.82$ and $\hat{\beta}_{\neg S} = +0.23$, so $\Qrev = \Qshift = 0$ even while conventional EMM fires strongly. (b)~Composite depth-2 Simpson's Paradox ($a_1=1 \wedge a_2=1$): both sides have slope $+0.95 > 0 > \hat{\beta}_D = -0.83$, triggering both $\Qrev$ and $\Qshift$. (c)~3-group Simpson's Paradox under a binary split ($S=\text{Site\,0}$ vs.\ $\neg S=\{\text{Site\,1, 2}\}$): $\hat{\beta}_{\neg S} = -0.47$ stays negative because two shifted groups remain merged, causing strict binary $\Qrev$ to miss it—yet \emph{both} $\hat{\beta}_S$ and $\hat{\beta}_{\neg S}$ lie strictly above $\hat{\beta}_D = -0.80$, so $\Qshift$ catches it cleanly.}
+  \label{fig:geometry}
+\end{figure}
+
+\subsection{RQ1: Diagnostic Signatures in Conventional Regression EMM}
+\label{sec:rq1}
+
+Conventional regression EMM ranks rules by one-sided slope departure, such as $\Qconv(S) = \sqrt{p(S)}\,\widehat{\Var}(X\mid S)\,|\hat{\beta}_S - \hat{\beta}_D|$ (on standardized $X, Y$). When Simpson's Paradox is present, examining the top-$k$ list together with each rule's complement reveals three empirical signatures:
+\begin{enumerate}[leftmargin=1.4em]
+  \item \textbf{Pervasive global--local sign flips:} most or all top-$k$ rules have $\operatorname{sign}(\hat{\beta}_S) \neq \operatorname{sign}(\hat{\beta}_D)$.
+  \item \textbf{Two-sided complement reversals:} rules that approximately separate confounding clusters satisfy $\operatorname{sign}(\hat{\beta}_S) = \operatorname{sign}(\hat{\beta}_{\neg S}) \neq \operatorname{sign}(\hat{\beta}_D)$.
+  \item \textbf{Cross-attribute proxy convergence:} seemingly distinct attributes (e.g., flipper length, body mass, island) identify highly overlapping partitions with the same sign reversal.
+\end{enumerate}
+
+Table~\ref{tab:penguins_rq1} illustrates RQ1 on Palmer Penguins (\texttt{bill\_depth\_mm $\sim$ bill\_length\_mm}, $\hat{\beta}_D = -0.082$). All five top rules under conventional EMM flip sign relative to $\hat{\beta}_D$, three of the five (\texttt{flipper\_length <= 209.4}, \texttt{body\_mass <= 4561}, \texttt{flipper\_length <= 197}) reverse sign on \emph{both} sides of the partition with high pairwise partition overlap (mean Jaccard $0.787$), and \texttt{species=Ad\'elie} sits at rank 13 despite cleanly separating the paradox ($+0.177$ vs.\ $+0.302$). However, Table~\ref{tab:penguins_rq1} also shows where conventional one-sided ranking can be sharpened: its top two rules (\texttt{island=Dream} and \texttt{body\_mass <= 4050}) are \emph{not} two-sided reversals, and although inspecting conventional EMM's top-5 list for two-sided reversals avoids false alarms under ordinary effect modification, its global slope-difference test still fires 100\% under pure effect modification (Section~\ref{sec:sims}).
+
+\begin{table}[t!]
+  \centering
+  \caption{\textbf{Palmer Penguins (\texttt{bill\_depth\_mm $\sim$ bill\_length\_mm}, $N=333$, pooled slope $\hat{\beta}_D = -0.082$\,mm/mm): Conventional EMM vs.\ Purpose-Built Simpson Diagnostics ($\Qrev$, $\Qshift$).} Top: conventional EMM's top-5 list already exhibits 5/5 one-sided flips and 3/5 two-sided reversals, yet ranks two non-reversing rules first and buries \texttt{species=Ad\'elie} at rank~13. Middle: $\Qrev$ (depth~1) immediately surfaces \texttt{species=Ad\'elie} and \texttt{species=Gentoo} at ranks 1--2 ($p = 0.002$). Bottom: when \texttt{species} is \emph{deleted}, depth-2 EMM reconstructs the hidden Gentoo species via \texttt{island=Biscoe $\wedge$ flipper\_length} ($p = 0.002$).}
+  \label{tab:penguins_rq1}
+  \footnotesize
+  \setlength{\tabcolsep}{4.5pt}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{@{}clcccccc@{}}
+    \toprule
+    \multicolumn{8}{@{}l@{}}{\textbf{(a) Conventional Regression EMM ($\Qconv$, Depth~1) — Top-5 Rules Plus \texttt{species=Ad\'elie} (Rank~13)}} \\
+    \textbf{Rank} & \textbf{Subgroup Rule $S$} & \textbf{Sup.} & \textbf{$\hat{\beta}_S$} & \textbf{$\hat{\beta}_{\neg S}$} & \textbf{2-Sided Rev.?} & \textbf{$\Qconv$} & \textbf{$\Qrev$ / $\Qshift$} \\
+    \midrule
+    1 & \texttt{island = Dream} & 0.369 & $+0.070$ & $-0.209$ & No & 0.302 & 0.00 / 0.00 \\
+    2 & \texttt{body\_mass\_g <= 4050} & 0.517 & $+0.052$ & $-0.109$ & No & 0.273 & 0.00 / 0.00 \\
+    3 & \texttt{flipper\_length\_mm <= 209.44} & 0.670 & $+0.027$ & $+0.222$ & \textbf{Yes} & 0.237 & 1.57 / 6.43 \\
+    4 & \texttt{body\_mass\_g <= 4561} & 0.670 & $+0.023$ & $+0.028$ & \textbf{Yes} & 0.233 & 0.43 / 1.71 \\
+    5 & \texttt{flipper\_length\_mm <= 197.00} & 0.514 & $+0.052$ & $+0.038$ & \textbf{Yes} & 0.212 & 0.67 / 2.12 \\
+    13 & \texttt{species = Ad\'elie} & 0.438 & $+0.177$ & $+0.302$ & \textbf{Yes} & 0.149 & \textbf{4.71} / \textbf{6.90} \\
+    \midrule
+    \multicolumn{8}{@{}l@{}}{\textbf{(b) Purpose-Built $\Qrev$ Ranking (Depth~1, \texttt{species} Visible; Global Perm.\ $p = 0.002$)}} \\
+    \textbf{Rank} & \textbf{Canonical Partition Representative $S$} & \textbf{Sup.} & \textbf{$\hat{\beta}_S$} & \textbf{$\hat{\beta}_{\neg S}$} & \textbf{$w_B$} & \textbf{$\Qrev$ (HC3)} & \textbf{$\Qshift$ (HC3)} \\
+    \midrule
+    \textbf{1} & \textbf{\texttt{species = Ad\'elie}} & 0.438 & $+0.177$ & $+0.302$ & 0.700 & \textbf{4.71} & 6.90 \\
+    \textbf{2} & \textbf{\texttt{species = Gentoo}} & 0.357 & $+0.208$ & $+0.059$ & 0.238 & \textbf{4.27} & \textbf{10.19} \\
+    3 & \texttt{flipper\_length\_mm > 209.44} & 0.330 & $+0.222$ & $+0.027$ & 0.257 & 1.57 & 6.43 \\
+    \midrule
+    \multicolumn{8}{@{}l@{}}{\textbf{(c) Depth-2 EMM With \texttt{species} DELETED (Global Perm.\ $\Qrev$ $p = 0.002$, $\Qshift$ $p = 0.002$)}} \\
+    \textbf{1 ($\Qrev$)} & \textbf{\texttt{island=Biscoe $\wedge$ flipper\_length>197.00}} & 0.369 & $+0.107$ & $+0.058$ & 0.217 & \textbf{2.27} & 4.02 \\
+    \textbf{1 ($\Qshift$)} & \textbf{\texttt{island=Biscoe $\wedge$ flipper\_length>209.44}} & 0.315 & $+0.199$ & $+0.034$ & 0.234 & 2.05 & \textbf{7.06} \\
+    \bottomrule
+  \end{tabular}%
+  }
+\end{table}
+
+\subsection{RQ2: Purpose-Built Diagnostic Quality Measures (\texorpdfstring{$\Qrev$}{Q\_Rev} and \texorpdfstring{$\Qshift$}{Q\_Shift})}
+\label{sec:rq2}
+
+Directly operationalizing Proposition~\ref{prop:decomp} and Corollary~\ref{cor:em}, we define two complementary, \textbf{unit-free} diagnostic measures over deduplicated binary partitions $(S, \neg S)$ (requiring $n_S, n_{\neg S} \ge 10$ and positive exposure variance on both sides):
+\begin{align}
+  \Qrev(S) &:= \min\!\left(\frac{s_D \hat{\beta}_S}{\SE(\hat{\beta}_S)},\;\frac{s_D \hat{\beta}_{\neg S}}{\SE(\hat{\beta}_{\neg S})}\right)_+,
+  \qquad s_D = -\operatorname{sign}(\hat{\beta}_D),
+  \label{eq:qrev} \\
+  \Qshift(S) &:= \max_{d \in \{+1,-1\}} \min\!\left(\frac{d(\hat{\beta}_S - \hat{\beta}_D)}{\SE(\hat{\beta}_S)},\;\frac{d(\hat{\beta}_{\neg S} - \hat{\beta}_D)}{\SE(\hat{\beta}_{\neg S})}\right)_+,
+  \label{eq:qshift}
+\end{align}
+where $(u)_+ = \max(u, 0)$. Both statistics enjoy four useful mathematical properties:
+\begin{enumerate}[leftmargin=1.4em]
+  \item \textbf{Zero under pure effect modification:} By Corollary~\ref{cor:em}, when $\bar{x}_S = \bar{x}_{\neg S}$, $\Qrev(S) = \Qshift(S) = 0$ identically regardless of how large $|\hat{\beta}_S - \hat{\beta}_{\neg S}|$ is.
+  \item \textbf{Exact scale invariance and complement symmetry:} Multiplying $X$ or $Y$ by any positive constant leaves $\Qrev$ and $\Qshift$ strictly unchanged, and $Q(S) = Q(\neg S)$ so each binary partition is evaluated once.
+  \item \textbf{Automatic support and precision weighting:} Because $\SE(\hat{\beta}_A) \propto 1/\sqrt{n_A \Var(X\mid A)}$, taking the minimum across $S$ and $\neg S$ automatically penalizes tiny or low-variance splits without ad-hoc support hyperparameters. For final rankings, we use HC3 heteroscedasticity-consistent standard errors \citep{mackinnon1985some}.
+  \item \textbf{Equal and complementary roles of $\Qrev$ and $\Qshift$:} $\Qrev$ tests the textbook Simpson sign reversal ($\operatorname{sign}(\hat{\beta}_S) = \operatorname{sign}(\hat{\beta}_{\neg S}) \neq \operatorname{sign}(\hat{\beta}_D)$), whereas $\Qshift$ tests the general \citet{good1987amalgamation} \textbf{amalgamation paradox} ($\hat{\beta}_D \notin [\min(\hat{\beta}_S, \hat{\beta}_{\neg S}), \max(\hat{\beta}_S, \hat{\beta}_{\neg S})]$). As Figure~\ref{fig:geometry}c demonstrates, when $K \ge 3$ evenly spaced groups induce Simpson's Paradox, any single binary split merges at least two shifted groups inside $\neg S$—so $\hat{\beta}_{\neg S}$ shifts toward the true slope without necessarily crossing zero! Likewise, non-reversing exaggeration or attenuation (e.g., nested sexual dimorphism in Penguins: $+0.200 \to +0.053 / +0.084$) moves both sides strictly away from $\hat{\beta}_D$ without flipping sign. $\Qshift$ captures \emph{all} of these amalgamation distortions while retaining Corollary~\ref{cor:em}'s exact immunity to pure effect modification.
+\end{enumerate}
+
+\paragraph{What EMM Adds Over Single-Column Simpson Scans.}
+Single-column automated Simpson detectors \citep{alipourfard2018can,xu2018detecting} stratify on one variable at a time. EMM searches \textbf{conjunctive subgroup descriptions} ($r = a_1 \wedge a_2$, depth $\le 2$) across mixed categorical and quantile-binned numeric features. Across $M$ candidate partitions stored in a binary matrix $M_{\mathrm{pool}} \in \{0,1\}^{M \times n}$, exact slopes and OLS standard errors for \emph{both} $S$ and $\neg S$ evaluate simultaneously via \textbf{six matrix--vector products} ($M_{\mathrm{pool}}\mathbf{1}$, $M_{\mathrm{pool}}x$, $M_{\mathrm{pool}}x^2$, $M_{\mathrm{pool}}y$, $M_{\mathrm{pool}}y^2$, $M_{\mathrm{pool}}(x \odot y)$), obtaining complement totals by subtraction from global sums.
+
+\subsection{RQ3: Composite-Null Intersection--Union Calibration and Practical Magnitude}
+\label{sec:rq3}
+
+Mining hundreds or thousands of candidate partitions inflates sample maxima, so descriptive reversals and shifts must be calibrated against the global search space. Crucially, however, a naive single-branch residual permutation test is \emph{too narrow} for $\Qshift$. By Proposition~\ref{prop:decomp}, population amalgamation distortion requires \emph{both} exposure imbalance across a grouping ($X \not\perp W$) \emph{and} a conditional outcome shift ($(Y - \beta X) \not\perp W$). The composite null hypothesis of \emph{no population amalgamation paradox} is therefore the union of two branches:
+\begin{equation}
+  H_0^{\mathrm{amalg}} \;=\; H_{0,Y\mid X} \;\cup\; H_{0,X}
+  \;=\; \bigl\{(Y - \beta X) \perp W\bigr\} \;\cup\; \bigl\{X \perp W\bigr\}.
+  \label{eq:comp_null}
+\end{equation}
+Consider a plausible null dataset where two groups have a large intercept difference $\Delta$ (e.g., $Y = \alpha + \Delta G + \beta X + \varepsilon$) but \emph{identical slopes and balanced exposure} ($X \perp G$, so $H_{0,X}$ holds and true $\beta_D = \beta_1 = \beta_0 = \beta$). In any finite sample, chance exposure imbalance $\bar{x}_1 - \bar{x}_0 = O_p(n^{-1/2})$ interacts with $\Delta$ through $B_{xy}$ to perturb $\hat{\beta}_D$ away from both $\hat{\beta}_1$ and $\hat{\beta}_0$ by $O_p(\Delta / \sqrt{n})$, while within-group $\SE(\hat{\beta}_S)$ reflects only $\sigma_\varepsilon / \sqrt{n}$. Permuting pooled OLS residuals $\hat{r}_i = y_i - (\hat{\alpha} + \hat{\beta}_D x_i)$ across observations \emph{destroys} the intercept jump $\Delta$ in the null replicates, causing residual-only permutation to fire nearly 100\% of the time on $\Qshift$ whenever $\Delta \ge 2$!
+
+We solve this cleanly using \textbf{Berger's (1982) Intersection--Union Test (IUT)} \citep{berger1982multiparameter} over two complementary 6-matvec permutation branches, letting $\hat{r}_i = y_i - (\hat{\alpha} + \hat{\beta}_D x_i)$ denote the global OLS residuals:
+\begin{enumerate}[leftmargin=1.4em]
+  \item \textbf{Residual permutation ($p_{\mathrm{resid}}$, testing $H_{0,Y\mid X}$):} Fix $X$ (preserving any exposure imbalance across $W$), permute $\hat{r}_{\pi_b(i)}$, form $y_i^{(b)} = \hat{\alpha} + \hat{\beta}_D x_i + \hat{r}_{\pi_b(i)}$, and compute $p_{\mathrm{resid}} = (1 + \#\{T^{(b)}_{\mathrm{resid}} \ge T_{\mathrm{obs}}\})/(B+1)$ \citep{phipson2010permutation,winkler2014permutation}.
+  \item \textbf{Exposure permutation ($p_{\mathrm{exp}}$, testing $H_{0,X}$):} Fix $\hat{r}_i$ (preserving \emph{any arbitrary group intercept structure $f(W)$} across all candidate rules simultaneously!), permute $x_i^{(b)} = x_{\pi_b(i)}$, reconstruct $y_i^{(b)} = \hat{r}_i + \hat{\alpha} + \hat{\beta}_D x_{\pi_b(i)}$, and compute $p_{\mathrm{exp}} = (1 + \#\{T^{(b)}_{\mathrm{exp}} \ge T_{\mathrm{obs}}\})/(B+1)$.
+  \item \textbf{Combined IUT alert $p$-value:}
+  \begin{equation}
+    p_{\mathrm{amalg}} \;:=\; \max\!\left(p_{\mathrm{resid}},\; p_{\mathrm{exp}}\right).
+    \label{eq:iut}
+  \end{equation}
+\end{enumerate}
+By the Intersection--Union principle \citep{berger1982multiparameter}, rejecting $H_0^{\mathrm{amalg}}$ only when $p_{\mathrm{amalg}} \le \alpha$ (equivalently, when \emph{both} $p_{\mathrm{resid}} \le \alpha$ and $p_{\mathrm{exp}} \le \alpha$) controls Type-I error at level $\le \alpha$ across \emph{both} pure group-intercept shifts ($H_{0,X}$) and pure exposure shifts ($H_{0,Y\mid X}$) with zero multiplicity penalty—while retaining full power whenever genuine confounding violates both branches.
+
+\paragraph{Statistical Significance vs.\ Practical Importance.}
+Even a calibrated $p_{\mathrm{amalg}} \le 0.05$ only confirms that an amalgamation shift is unlikely to be sampling noise; in large datasets, a tiny but real shift can still achieve $p_{\mathrm{amalg}} = 0.002$. Analysts should therefore always read $p_{\mathrm{amalg}}$ alongside two directly interpretable effect-size quantities from Proposition~\ref{prop:decomp}: the between-part exposure share $w_B$ and the absolute/relative slope distortion $|\hat{\beta}_{\mathrm{within}} - \hat{\beta}_D|$ (where $\hat{\beta}_{\mathrm{within}} = (SS_{xy,S} + SS_{xy,\neg S})/(SS_{xx,S} + SS_{xx,\neg S})$).
+
+\section{Controlled Diagnostic Experiments (RQ1--RQ3)}
+\label{sec:sims}
+
+We evaluate four diagnostic methods across 13 controlled regimes (50 cohorts each, and 100 cohorts each for the three composite-null stress tests S2b--S2d; $n = 360$--$400$, depth $\le 2$, $B = 99$ permutations per branch) plus a search-space complexity sweep up to $7{,}850$ distinct depth-2 partitions: (1)~\textbf{Conventional EMM} ($\Qconv$, reporting both its global slope-heterogeneity test $p \le 0.05$ and whether its top-5 list contains a two-sided reversal); (2)~\textbf{Single-Column Multi-Stratum Scan} (Alipourfard/Xu-style baseline, alerting when a column's minimum opposite-signed stratum $z \ge 2.0$); (3)~\textbf{Depth-2 $\Qrev$} (IUT $p_{\mathrm{amalg}} \le 0.05$); and (4)~\textbf{Depth-2 $\Qshift$}, comparing residual-only ($p_{\mathrm{resid}}$), exposure-only ($p_{\mathrm{exp}}$), and full IUT ($p_{\mathrm{amalg}} = \max(p_{\mathrm{resid}}, p_{\mathrm{exp}})$). All five unit/property tests—verifying Proposition~\ref{prop:decomp} ($< 10^{-12}$), Corollary~\ref{cor:em}, scale invariance, hidden-species Penguins, and both composite-null IUT branches—pass. Table~\ref{tab:sim_results} and Figure~\ref{fig:sim_results} summarize the results:
+
+\begin{figure}[t!]
+  \centering
+  \includegraphics[width=\textwidth]{../outputs/p1_fig2_synthetic_diagnostic.png}
+  \caption{\textbf{Controlled diagnostic evaluation across composite nulls, sensitivity regimes, and search-space scaling (exact 95\% Clopper--Pearson CIs).} (a)~Composite-null ablation: under a pure group-intercept shift ($\Delta = 4$, balanced $X$, $n=100$ cohorts), residual-only $\Qshift$ fires 100\%, whereas IUT-calibrated $\Qshift$ drops to 2.0\% (and stays at 6.0\% on the mirror pure-exposure null and 0.0\% on ordinary effect modification) while retaining 100\% sensitivity on hidden proxies and depth-2 conjunctions. (b)~On 3-group Simpson's Paradox ($\rho \in [0.5, 2.0]$), IUT $\Qshift$ achieves 100\% throughout whereas strict binary $\Qrev$ drops to 0\%. (c)~IUT-calibrated $\Qrev$ and $\Qshift$ maintain $\le 4\%$ false alarms from 95 to 7,850 depth-2 partitions.}
+  \label{fig:sim_results}
+\end{figure}
+
+\begin{table}[t!]
+  \centering
+  \caption{\textbf{Controlled diagnostic alert rates (\%, $\alpha = 5\%$) with exact 95\% Clopper--Pearson CIs for IUT $\Qshift$.} Top block: no amalgamation paradox (false-alarm control, including both composite-null branches S2b--S2d with 100 cohorts each). Middle block: genuine Simpson / amalgamation paradoxes (50 cohorts each). Bottom row: Berkson collider causal boundary.}
+  \label{tab:sim_results}
+  \footnotesize
+  \setlength{\tabcolsep}{3.6pt}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{@{}lccccccc@{}}
+    \toprule
+    \textbf{Regime ($N_{\mathrm{coh}}$)} & \textbf{Mean $\hat{\beta}_D$} & \textbf{Conv.\ EMM ($p\le.05$ / 2-Rev)} & \textbf{1-Col ($z\ge 2$)} & \textbf{$\Qrev$ D2 (IUT)} & \textbf{$\Qshift$ Resid} & \textbf{$\Qshift$ Exp} & \textbf{$\Qshift$ IUT [95\% CI]} \\
+    \midrule
+    \multicolumn{8}{@{}l@{}}{\emph{No Amalgamation Paradox (False-Alarm Control; Nominal $\alpha = 5\%$)}} \\
+    S1: Linear Null ($\beta_0=+0.80$, $50$) & $+0.80$ & 10.0\% / 0.0\% & 0.0\% & 0.0\% & 6.0\% & 4.0\% & \textbf{4.0\%} [0.5, 13.7] \\
+    S2: Weak-Slope Null ($\beta_0=+0.05$, $50$) & $+0.05$ & 4.0\% / 0.0\% & 0.0\% & 0.0\% & 6.0\% & 6.0\% & \textbf{6.0\%} [1.3, 16.5] \\
+    S2b: Pure Intercept Null ($\Delta=2$, $100$) & $+0.80$ & 7.0\% / 0.0\% & 0.0\% & 0.0\% & \textcolor{red!70!black}{99.0\%} & 6.0\% & \textbf{6.0\%} [2.2, 12.6] \\
+    S2c: Pure Intercept Null ($\Delta=4$, $100$) & $+0.80$ & 6.0\% / 0.0\% & 0.0\% & 0.0\% & \textcolor{red!70!black}{100.0\%} & 2.0\% & \textbf{2.0\%} [0.2, 7.0] \\
+    S2d: Pure Exposure Null ($\mu_X=3$, $100$) & $+0.80$ & 6.0\% / 0.0\% & 0.0\% & 0.0\% & 6.0\% & \textcolor{red!70!black}{100.0\%} & \textbf{6.0\%} [2.2, 12.6] \\
+    S3: Ordinary Effect Mod.\ ($50$) & $+0.84$ & 100.0\% / \textbf{0.0\%} & 0.0\% & 0.0\% & 2.0\% & 2.0\% & \textbf{0.0\%} [0.0, 7.1] \\
+    \midrule
+    \multicolumn{8}{@{}l@{}}{\emph{True Simpson / Amalgamation Paradox (Detection Sensitivity; 50 Cohorts Each)}} \\
+    S4a: 3-Group Visible, Weak ($\rho=0.5$) & $+0.03$ & 100.0\% / 28.0\% & 34.0\% & 34.0\% & 100.0\% & 100.0\% & \textbf{100.0\%} [92.9, 100] \\
+    S4b: 3-Group Visible, Mod.\ ($\rho=1.0$) & $-0.61$ & 100.0\% / 0.0\% & 100.0\% & 0.0\% & 100.0\% & 100.0\% & \textbf{100.0\%} [92.9, 100] \\
+    S4c: 3-Group Visible, Strong ($\rho=1.5$) & $-0.84$ & 86.0\% / 0.0\% & 100.0\% & 0.0\% & 100.0\% & 100.0\% & \textbf{100.0\%} [92.9, 100] \\
+    S4d: 3-Group Visible, V.\ Strong ($\rho=2.0$) & $-0.95$ & 6.0\% / 0.0\% & 100.0\% & 0.0\% & 100.0\% & 100.0\% & \textbf{100.0\%} [92.9, 100] \\
+    S5: Hidden Group (82\% Proxies) & $-0.88$ & 44.0\% / 0.0\% & 0.0\% & 0.0\% & 100.0\% & 100.0\% & \textbf{100.0\%} [92.9, 100] \\
+    S6: Composite Conjunction ($a_1 \wedge a_2$) & $-0.84$ & 100.0\% / 84.0\% & 0.0\% & \textbf{100.0\%} & 100.0\% & 100.0\% & \textbf{100.0\%} [92.9, 100] \\
+    \midrule
+    \multicolumn{8}{@{}l@{}}{\emph{Causal Boundary Check (Berkson Aggregation Anomaly — Must Not Blindly Adjust)}} \\
+    S8: Post-Outcome Collider ($50$) & $+0.49$ & 100.0\% / 0.0\% & 0.0\% & 0.0\% & 100.0\% & 100.0\% & 100.0\% [92.9, 100] \\
+    \bottomrule
+  \end{tabular}%
+  }
+\end{table}
+
+\begin{itemize}[leftmargin=1.4em]
+  \item \textbf{Composite-Null Calibration (S1--S2d):} Under pure linear nulls (S1--S2), IUT $\Qrev$ and $\Qshift$ stay at 0\%--6\%. The composite-null stress tests (S2b--S2d, 100 cohorts each) prove why \emph{both} IUT branches are indispensable: under pure group-intercept shifts ($\Delta = 2, 4$, balanced $X$), residual-only permutation spikes to \textbf{99.0\%} and \textbf{100.0\%}, while exposure permutation brings IUT $\Qshift$ cleanly down to \textbf{6.0\%} and \textbf{2.0\%}. Conversely, under the mirror pure-exposure shift ($\mu_X = 3$, $\Delta = 0$), exposure-only permutation spikes to \textbf{100.0\%}, while the residual branch keeps IUT $\Qshift$ at \textbf{6.0\%}. Strict $\Qrev$ records \textbf{0.0\%} false alarms across all six null/effect-modification regimes.
+  \item \textbf{RQ1 Nuance Under Ordinary Effect Modification (S3):} Under strong ordinary effect modification ($\beta_S = 1.8$ vs.\ $\beta_{\neg S} = 0.2$, balanced $X$), conventional EMM's global test fires \textbf{100\%} (correctly detecting slope heterogeneity), \emph{yet 0.0\% of its top-5 lists contain even a single one-sided sign flip or two-sided reversal}. Thus conventional EMM's top-$k$ reversal signatures are already cleaner than its global slope test alone suggests—while under weak-slope nulls (S2), one-sided top-5 flips still occur in 86\% of cohorts, showing why checking the complement $\neg S$ via $\Qrev$ (0.0\%) and IUT $\Qshift$ (\textbf{0.0\%} on S3) makes the distinction exact.
+  \item \textbf{Why $\Qshift$ Complements $\Qrev$ on Multi-Group \& Proxy Paradoxes (S4--S5):} On 3-group Simpson's Paradox (S4a--S4d), conventional EMM's global test drops from 100\% to 6\% at $\rho=2.0$ as between-group variance compresses within-group variance, strict binary $\Qrev$ drops to 0\% once $\rho \ge 1.0$ (Figure~\ref{fig:geometry}c), and 1-column scans fail completely under noisy 82\%-fidelity proxies (S5: 0.0\%). In contrast, \textbf{IUT $\Qshift$ achieves 100.0\% detection across every $\rho$ and under hidden proxies} (and 100\% rank-1 recovery of \texttt{site} on S4a--S4d).
+  \item \textbf{Where Depth-2 EMM Beats Single-Column Scans (S6):} When the true hidden confounder is a conjunction $Z^* = (a_1=1 \wedge a_2=1)$, neither $a_1$ nor $a_2$ alone isolates $Z^*$: both the 1-column scan and depth-1 $\Qrev$ score \textbf{0.0\%}, whereas \textbf{depth-2 $\Qrev$ and IUT $\Qshift$ achieve 100.0\% detection and 100.0\% exact rank-1 recovery} of \texttt{a1=1 $\wedge$ a2=1}.
+  \item \textbf{Search-Space Scaling (S7, Figure~\ref{fig:sim_results}c):} Scaling noise features from $p=4$ (95 partitions) to $p=32$ (\textbf{7,850 distinct depth-2 partitions}) under a weak-slope null ($\beta_0 = 0.05$) keeps IUT false alarms at \textbf{0.0\%--4.0\%} for both $\Qrev$ and $\Qshift$.
+  \item \textbf{Collider Warning (S8):} Conditioning on a post-outcome collider $X \to Z_{\mathrm{col}} \leftarrow Y$ shifts both conditional slopes below $\hat{\beta}_D = +0.49$, triggering IUT $\Qshift$ at 100.0\%. Because statistical amalgamation shifts cannot separate confounders from colliders without causal knowledge \citep{pearl2014comment}, EMM raises an \emph{alert to verify the flagged rule's causal role}, not an automatic adjustment prescription.
+\end{itemize}
+
+\section{Real-World Diagnostic Evaluation (Six Datasets)}
+\label{sec:real}
+
+We apply our diagnostic suite (IUT $B = 499$ permutations per branch, minimum $p_{\mathrm{amalg}} = 0.002$) across six real-world datasets covering classical paradoxes, hidden-grouping stress tests, post-adjustment checks, clinical attenuation, and negative controls (Table~\ref{tab:real_world} and Figure~\ref{fig:real_world}):
+
+\begin{figure}[t!]
+  \centering
+  \includegraphics[width=\textwidth]{../outputs/p1_fig3_penguins_and_real.png}
+  \caption{\textbf{Real-world diagnostic walkthrough and 6-dataset dashboard (IUT $B = 499$ permutations).} (a)~Palmer Penguins with \texttt{species} \emph{deleted}: depth-2 $\Qshift = 7.06$ ($p_{\mathrm{amalg}}=0.002$) automatically reconstructs the hidden Gentoo species via \texttt{island=Biscoe $\wedge$ flipper\_length>209.4}. (b)~After fitting a mixed-effects model on \texttt{species} ($\hat{\beta}_0 = +0.200$), $\Qrev = 0$ ($p_{\mathrm{amalg}}=1.0$) while $\Qshift = 4.33$ ($p_{\mathrm{amalg}}=0.002$) flags nested sexual-dimorphism attenuation ($+0.053$ male, $+0.084$ female). (c)~Max HC3 $\Qrev$ and $\Qshift$ across all real datasets.}
+  \label{fig:real_world}
+\end{figure}
+
+\begin{table}[t!]
+  \centering
+  \caption{\textbf{Real-world diagnostic summary (IUT $B = 499$ permutations per branch, depth $\le 2$ unless noted).} Reports pooled slope $\hat{\beta}_D$, conventional EMM top-5 two-sided reversals, 1-column scan, top $\Qrev$ / $\Qshift$ rules with HC3 $z$-scores and IUT $p_{\mathrm{amalg}}$, plus practical effect sizes ($w_B$ and slope distortion $|\Delta\hat{\beta}| = |\hat{\beta}_{\mathrm{within}} - \hat{\beta}_D|$).}
+  \label{tab:real_world}
+  \footnotesize
+  \setlength{\tabcolsep}{3.3pt}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{@{}lccccccc@{}}
+    \toprule
+    \textbf{Dataset ($n$)} & \textbf{$\hat{\beta}_D$} & \textbf{Conv.\ 2-Rev} & \textbf{1-Col} & \textbf{Top $\Qrev$ (HC3 $z$, $p_{\mathrm{amalg}}$)} & \textbf{Top $\Qshift$ (HC3 $z$, $p_{\mathrm{amalg}}$)} & \textbf{$\hat{\beta}_S / \hat{\beta}_{\neg S}$} & \textbf{$w_B$ / $|\Delta\hat{\beta}|$} \\
+    \midrule
+    Penguins visible ($333$) & $-0.082$ & 3/5 & \texttt{species} (5.02) & \texttt{Ad\'elie$\wedge$flip$\le$209} (4.87, \textbf{.002}) & \texttt{species=Gentoo} (\textbf{10.19}, \textbf{.002}) & $+.208/+.059$ & 0.24 / 0.164 \\
+    Penguins \emph{hidden} ($333$) & $-0.082$ & 3/5 & \texttt{flipper} (0.67) & \texttt{Biscoe$\wedge$flip>197} (\textbf{2.27}, \textbf{.002}) & \texttt{Biscoe$\wedge$flip>209} (\textbf{7.06}, \textbf{.002}) & $+.199/+.034$ & 0.23 / 0.137 \\
+    Penguins post-REML ($333$) & $+0.200$ & 0/5 & None (0.00) & None (0.00, 1.00) & \texttt{sex=FEMALE} (\textbf{4.33}, \textbf{.002}) & $+.084/+.053$ & 0.39 / 0.132 \\
+    \midrule
+    Iris visible ($150$) & $-0.062$ & 2/5 & \texttt{species} (3.56) & \texttt{species=setosa} (\textbf{5.36}, \textbf{.002}) & \texttt{species=setosa} (\textbf{6.55}, \textbf{.002}) & $+.799/+.278$ & 0.52 / 0.404 \\
+    Iris \emph{hidden} ($150$) & $-0.062$ & 3/5 & \texttt{petal\_len} (3.09) & \texttt{petal\_width<=0.67} (\textbf{5.36}, \textbf{.002}) & \texttt{petal\_width<=0.67} (\textbf{6.55}, \textbf{.002}) & $+.799/+.278$ & 0.52 / 0.404 \\
+    \midrule
+    Statlog Heart ($270$) & $-0.009$ & 0/5 & None (0.00) & None (0.00, 1.00) & \texttt{chest=4$\wedge$oldpk>0.8} (2.29, \textbf{.002}) & $-.005/-.005$ & 0.21 / 0.0042 \\
+    Pima Diabetes ($724$) & $+0.008$ & 0/5 & None (0.00) & None (0.00, 1.00) & \texttt{age<=29$\wedge$skin<=30} (1.28, .002) & $+.006/+.007$ & 0.08 / 0.0009 \\
+    Adult Income ($3{,}999$, D1) & $+0.055$ & 0/5 & None (0.00) & None (0.00, 1.00) & \texttt{workclass=Private} (0.16, .366) & $+.055/+.052$ & 0.03 / 0.0013 \\
+    Diabetes EHR ($8{,}000$, D1) & $+0.279$ & 0/5 & None (0.00) & None (0.00, 1.00) & \texttt{gender=Male} (0.10, .200) & $+.282/+.293$ & 0.01 / 0.0084 \\
+    \bottomrule
+  \end{tabular}%
+  }
+\end{table}
+
+\begin{itemize}[leftmargin=1.4em]
+  \item \textbf{Palmer Penguins (Visible, Hidden, and Post-REML):} When \texttt{species} is visible, both $\Qrev$ and $\Qshift$ alert at $p_{\mathrm{amalg}} = 0.002$ ($|\Delta\hat{\beta}| = 0.164$, $200\%$ of $|\hat{\beta}_D|$). When \texttt{species} is \emph{deleted}, the 1-column scan drops below $z = 2$ (\texttt{flipper}, $z = 0.67$), whereas depth-2 EMM alerts at $p_{\mathrm{amalg}} = 0.002$ and \emph{automatically reconstructs Gentoo penguins} via \texttt{island=Biscoe $\wedge$ flipper\_length>209.44} ($\Qshift = 7.06$, $\hat{\beta}_S = +0.199$, $\hat{\beta}_{\neg S} = +0.034$, $|\Delta\hat{\beta}| = 0.137$, Figure~\ref{fig:real_world}a)—because Gentoo penguins inhabit only Biscoe Island and have long flippers, whereas Biscoe also hosts short-flippered Ad\'elie penguins. After fitting a random-intercept REML model on \texttt{species} ($\hat{\beta}_0 = +0.200$), running our diagnostic a second time on the residualized variables finds $\Qrev = 0$ ($p_{\mathrm{amalg}} = 1.0$, no second sign flip) while $\Qshift = 4.33$ ($p_{\mathrm{amalg}} = 0.002$, $w_B = 0.39$, $|\Delta\hat{\beta}| = 0.132$, a 66\% slope drop) immediately flags \texttt{sex} ($+0.084$ female, $+0.053$ male, Figure~\ref{fig:real_world}b)—a textbook non-reversing Good--Mittal amalgamation paradox caused by sexual dimorphism.
+  \item \textbf{Fisher's Iris (\texttt{sepal\_width $\sim$ sepal\_length}, $N=150$, $\hat{\beta}_D = -0.062$):} Both $\Qrev$ and $\Qshift$ alert at $p_{\mathrm{amalg}} = 0.002$ with \texttt{species=setosa} ($\hat{\beta}_S = +0.799$, $\hat{\beta}_{\neg S} = +0.278$, $w_B = 0.52$, $|\Delta\hat{\beta}| = 0.404$). When \texttt{species} is deleted, EMM recovers the exact same partition via \texttt{petal\_width <= 0.67} ($\Qrev = 5.36$, $\Qshift = 6.55$, $p_{\mathrm{amalg}} = 0.002$).
+  \item \textbf{Clinical Attenuation vs.\ Practical Magnitude and Negative Controls:} Across all four non-reversing datasets, $\Qrev$ produces \textbf{zero false sign-reversal alarms} ($p_{\mathrm{amalg}} = 1.000$ on all four). Adult Income ($p_{\mathrm{amalg}} = 0.366$) and the 8,000-encounter Diabetes 130-US EHR cohort (\texttt{LOS $\sim$ Procedures}, $p_{\mathrm{amalg}} = 0.200$; \citealp{strack2014impact}) are also quiet under IUT $\Qshift$—noting honestly that the EHR cohort's $+0.279 \to +0.433$ shift is spread across 18 admitting specialties rather than any single binary split. Comparing Statlog Heart and Pima Diabetes illustrates why practical magnitude must accompany $p_{\mathrm{amalg}}$: on Statlog Heart (\texttt{heart\_disease $\sim$ max\_hr}), \texttt{chest=4 $\wedge$ oldpeak>0.80} ($p_{\mathrm{amalg}} = 0.002$) carries substantial distortion ($w_B = 0.21$, cutting the pooled slope nearly in half by 47\% from $-0.0090$ to $-0.0048$); on Pima Diabetes, \texttt{age<=29 $\wedge$ skin<=30} is statistically detectable ($p_{\mathrm{amalg}} = 0.002$) yet practically minor ($w_B = 0.08$, $|\Delta\hat{\beta}| = 0.0009$, a 12\% shift from $+0.0075$ to $+0.0067$).
+\end{itemize}
+
+\section{From Alert to Action: Workflow, Limitations, and Future Work}
+
+\paragraph{Diagnostic Workflow.}
+When $\Qrev$ or $\Qshift$ raises a calibrated alert ($p_{\mathrm{amalg}} \le 0.05$) accompanied by a practically meaningful between-part weight $w_B$ and slope distortion $|\hat{\beta}_{\mathrm{within}} - \hat{\beta}_D|$, the analyst should follow a three-step discipline rather than adjusting blindly:
+\begin{enumerate}[leftmargin=1.4em]
+  \item \textbf{Inspect practical magnitude and causal role:} Verify that $|\hat{\beta}_{\mathrm{within}} - \hat{\beta}_D|$ and $w_B$ are substantively important, then examine whether the flagged rule represents a pre-exposure grouping/confounder (e.g., species, clinic, baseline severity) or a post-outcome collider/mediator \citep{pearl2014comment}. If it is a collider (as in S8), \emph{do not condition on it}.
+  \item \textbf{Check whether a latent grouping underlies proxy rules:} When multiple distinct attributes converge on overlapping partitions (as in hidden-species Penguins), investigate whether they proxy an unrecorded categorical group.
+  \item \textbf{Fit a mixed-effects or stratified model and re-audit:} If the flagged variable is a confounder, fit a linear mixed-effects model (or stratified regression) to account for group intercepts and slopes \citep{laird1982random,bates2015fitting}. Re-running $\Qshift$ on the doubly residualized variables (as in Figure~\ref{fig:real_world}b) verifies whether residual nested amalgamation bias remains, after which post-adjustment subgroup discovery becomes a distinct follow-on analysis.
+\end{enumerate}
+
+\paragraph{Limitations.}
+Four boundaries merit attention. First, binary EMM partitions can miss gentle aggregation shifts diffused across many small groups (as seen across 18 specialties in the Diabetes EHR cohort); combining binary $\Qshift$ with multi-stratum categorical scans bridges this gap. Second, as S8 demonstrates, statistical diagnostics cannot distinguish confounding reversals from Berkson collider reversals without domain or causal knowledge. Third, although our intersection--union permutation test protects against both arbitrary group-intercept shifts and arbitrary exposure shifts, it relies on approximate exchangeability of linear-model residuals \citep{winkler2014permutation}; strong heteroscedasticity motivates wild-bootstrap extensions alongside HC3 standard errors. Fourth, we focus here on exhaustive depth-2 search for linear slopes.
+
+\paragraph{Future Work.}
+Three extensions connect naturally to broader EMM and relational data mining research. First, in multi-table domains such as electronic health records and business databases, the grouping variable driving an amalgamation paradox frequently resides in a related table (e.g., admitting ward, clinician, or prior visit history); bringing such attributes into EMM via \emph{propositionalization} expands the search space with many correlated predicates, making our global composite-null calibration and redundancy-aware summarization \citep{yang2025finding} even more critical. Second, implementing $\Qrev$ and $\Qshift$ as plug-in quality measures inside beam-search EMM frameworks (such as Cortana or \texttt{pysubgroup}; \citealp{duivesteijn2016exceptional}) would extend diagnostic search to depth $\ge 3$ and generalized linear models. Third, while unactionable or indirect proxies should \emph{not} be penalized during initial paradox detection (lest genuine hidden confounders be missed), introducing a \emph{soft language bias} during diagnostic presentation could gently prioritize simpler, pre-exposure domain-plausible confounders over redundant proxies, deep propositionalized paths, or suspected post-outcome colliders.
+
+\paragraph{Conclusion.}
+Standard regression Exceptional Model Mining already provides a natural exploratory warning when the whole disagrees with its parts, surfacing subgroups whose slopes depart from a confounded aggregate trend. By grounding EMM in \citet{good1987amalgamation}'s amalgamation paradox and an exact pooled-slope decomposition, pairing $\Qrev$ (classical reversals) and $\Qshift$ (general amalgamation distortion) with a composite-null intersection--union permutation test ($p_{\mathrm{amalg}}$), analysts gain a calibrated, interpretable diagnostic that separates aggregation paradoxes from ordinary effect modification, resists false alarms under pure group-intercept or exposure shifts, and uncovers composite conjunctive groupings missed by single-column scans.
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\end{document}
