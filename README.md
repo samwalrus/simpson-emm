@@ -22,7 +22,7 @@ When you fit a pooled linear regression $`Y \sim X`$ across a dataset, an unmode
 | `+0.8` | `+0.2` | `+1.4` | **No** | **Neither (`0`)** | Ordinary effect modification (heterogeneity) |
 
 `simpson-emm` searches atomic (depth-1) and conjunctive (depth-2, $`a_1 \wedge a_2`$) symbolic partitions $`(S, \neg S)`$ and scores each partition using:
-- **`Q_Rev(S)`** — scale-invariant, complement-symmetric score for **classical two-sided sign reversals** ($`\operatorname{sign}(\hat{\beta}_S) = \operatorname{sign}(\hat{\beta}_{\neg S}) \neq \operatorname{sign}(\hat{\beta}_D)`$).
+- **`Q_Rev(S)`** — scale-invariant, complement-symmetric score for **classical two-sided sign reversals** ($`\mathrm{sign}(\hat{\beta}_S) = \mathrm{sign}(\hat{\beta}_{\neg S}) \neq \mathrm{sign}(\hat{\beta}_D)`$).
 - **`Q_Shift(S)`** — scale-invariant, complement-symmetric score for **general Good–Mittal amalgamation paradoxes** (both $`\hat{\beta}_S`$ and $`\hat{\beta}_{\neg S}`$ strictly above or strictly below $`\hat{\beta}_D`$), catching multi-group ($`K \ge 3`$) paradoxes and non-reversing distortion.
 - **Composite-Null Intersection–Union Calibration (`p_amalg`)** — pairs residual permutation ($`p_{\mathrm{resid}}`$) with exposure permutation ($`p_{\mathrm{exp}}`$, which preserves arbitrary group intercept differences $`f(W)`$) and reports $`p_{\mathrm{amalg}} = \max(p_{\mathrm{resid}}, p_{\mathrm{exp}})`$, preventing false alarms under pure group-intercept shifts, pure exposure shifts, ordinary effect modification, and large depth-2 search spaces.
 
