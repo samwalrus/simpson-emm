@@ -1,31 +1,40 @@
-"""simpson_emm: Exceptional Model Mining as a Diagnostic for Simpson's and Amalgamation Paradoxes."""
+"""simpson_emm: Exceptional Model Mining as a Diagnostic for Simpson's & Amalgamation Paradoxes."""
 
-from .candidates import CandidatePool, CandidateRule, build_candidate_pool
-from .mixed_nuisance import cross_fit_double_residualize
+from .candidates import (
+    DiagnosticConfig,
+    PartitionPool,
+    PartitionRule,
+    build_column_stratified_pool,
+    build_partition_pool,
+    canonicalize_partition,
+)
+from .reml import CrossFitREMLResult, cross_fit_double_residualize
 from .simpson_emm import (
-    SimpsonCalibrationResult,
-    SimpsonPartitionRecord,
-    analyze_conventional_emm_signatures,
-    calibrate_simpson_emm,
-    compute_simpson_scores_vectorized,
-    deduplicate_complement_partitions,
+    CalibrationSummary,
+    PartitionDiagnosticRecord,
     diagnose_simpson_emm,
-    score_simpson_emm,
-    single_column_simpson_scan,
+    evaluate_cooks_emm,
+    evaluate_leman_emm,
+    evaluate_partition_pool,
+    evaluate_stratified_column_scan,
+    rank_records,
 )
 
 __all__ = [
-    "CandidatePool",
-    "CandidateRule",
-    "SimpsonCalibrationResult",
-    "SimpsonPartitionRecord",
-    "analyze_conventional_emm_signatures",
-    "build_candidate_pool",
-    "calibrate_simpson_emm",
-    "compute_simpson_scores_vectorized",
+    "CalibrationSummary",
+    "CrossFitREMLResult",
+    "DiagnosticConfig",
+    "PartitionDiagnosticRecord",
+    "PartitionPool",
+    "PartitionRule",
+    "build_column_stratified_pool",
+    "build_partition_pool",
+    "canonicalize_partition",
     "cross_fit_double_residualize",
-    "deduplicate_complement_partitions",
     "diagnose_simpson_emm",
-    "score_simpson_emm",
-    "single_column_simpson_scan",
+    "evaluate_cooks_emm",
+    "evaluate_leman_emm",
+    "evaluate_partition_pool",
+    "evaluate_stratified_column_scan",
+    "rank_records",
 ]

@@ -2,29 +2,31 @@
 
 **When the Whole Disagrees with Its Parts: Exceptional Model Mining as a Diagnostic for Simpson's Paradox**
 
-`simpson-emm` is a lightweight Python package, CLI, and single-file interactive web app that uses **Exceptional Model Mining (EMM)** to alert analysts when an aggregate linear regression slope $`Y \sim X`$ may be distorted — exaggerated, obscured, or reversed in sign — by **Simpson's Paradox** or the broader **Good–Mittal amalgamation paradox** (Good & Mittal, 1987), even when the responsible grouping structure is unknown or requires a conjunction of attributes ($`a_1 \wedge a_2`$).
+`simpson-emm` is a lightweight Python package, CLI, and single-file interactive web app that uses **Exceptional Model Mining (EMM)** to alert analysts when an aggregate linear regression slope $`Y \sim X`$ may be distorted — exaggerated, masked, or reversed in sign — by **Simpson's Paradox** or the broader **Good–Mittal amalgamation paradox** (Good & Mittal, 1987), even when the responsible grouping structure is multi-level ($`K \le 30`$), hidden behind proxies, or requires a symbolic conjunction of attributes ($`a_1 \times a_2 \times \dots \times a_d`$).
 
-- **Live Interactive Web Demo & Results Explorer:** **[Try it in your browser → https://samwalrus.github.io/simpson-emm/](https://samwalrus.github.io/simpson-emm/)** (or open [`docs/index.html`](docs/index.html) locally — zero server required).
+- **Live Interactive Web Demo & Results Explorer:** **[Try it in your browser → https://samwalrus.github.io/simpson-emm/](https://samwalrus.github.io/simpson-emm/)** (or open [`docs/index.html`](docs/index.html) locally — 100% client-side, zero server required).
 - **Paper PDF:** [`paper/main.pdf`](paper/main.pdf) (source in [`paper/main.tex`](paper/main.tex)).
 
 ---
 
 ## Why `simpson-emm`?
 
-When you fit a pooled linear regression $`Y \sim X`$ across a dataset, an unmodeled grouping variable can pull the aggregate slope $`\hat{\beta}_D`$ strictly outside the range $`[\min(\hat{\beta}_S, \hat{\beta}_{\neg S}),\, \max(\hat{\beta}_S, \hat{\beta}_{\neg S})]`$ of its subpopulation slopes:
+When you fit a pooled linear regression $`Y \sim X`$ across a dataset, an unmodeled grouping variable $`P = \{C_1, \dots, C_K\}`$ decomposes the pooled OLS slope identically via Robinson's (1950) within/between identity, $`\hat{\beta}_D = (1 - w_B)\hat{\beta}_{\mathrm{within}}(P) + w_B \hat{\beta}_{\mathrm{between}}(P)`$, and can pull $`\hat{\beta}_D`$ strictly outside the range of its subpopulation slopes:
 
-| Pooled $`\beta_D`$ | Subgroup $`\beta_S`$ | Complement $`\beta_{\neg S}`$ | Outside range? | Detected by | Interpretation |
+| Pooled $`\beta_D`$ | Stratum 1 ($`\beta_1`$) | Stratum 2 ($`\beta_2`$) | Outside range? | Alert status | Interpretation |
 |---:|---:|---:|:---:|---|---|
-| `+0.8` | `-0.3` | `-0.5` | Yes | `Q_Rev` & `Q_Shift` | Classical Simpson sign reversal |
-| `+0.8` | `+0.1` | `+0.2` | Yes | `Q_Shift` | Aggregation exaggerates relationship |
-| `+0.1` | `+0.7` | `+0.9` | Yes | `Q_Shift` | Aggregation obscures relationship |
-| `+0.8` | `0.0` | `0.0` | Yes | `Q_Shift` | Spurious pooled trend |
-| `+0.8` | `+0.2` | `+1.4` | **No** | **Neither (`0`)** | Ordinary effect modification (heterogeneity) |
+| `+0.8` | `-0.3` | `-0.5` | Yes | `SIMPSON_REVERSAL_ALERT` | Classical Simpson sign reversal |
+| `+0.8` | `+0.1` | `+0.2` | Yes | `AMALGAMATION_ALERT` | Confounding exaggeration |
+| `+0.1` | `+0.7` | `+0.9` | Yes | `AMALGAMATION_ALERT` | Suppression / masking |
+| `+0.8` | `0.0` | `0.0` | Yes | `AMALGAMATION_ALERT` | Spurious pooled trend (zero within groups) |
+| `+0.8` | `+0.2` | `+1.4` | **No** | **`NO_ALERT`** | Ordinary effect modification (heterogeneity) |
 
-`simpson-emm` searches atomic (depth-1) and conjunctive (up to any chosen `max_depth`, e.g. $`a_1 \wedge a_2`$ or $`a_1 \wedge a_2 \wedge a_3`$) symbolic partitions $`(S, \neg S)`$ and scores each partition using:
-- **`Q_Rev(S)`** — scale-invariant, complement-symmetric score for **classical two-sided sign reversals** ($`\mathrm{sign}(\hat{\beta}_S) = \mathrm{sign}(\hat{\beta}_{\neg S}) \neq \mathrm{sign}(\hat{\beta}_D)`$).
-- **`Q_Shift(S)`** — scale-invariant, complement-symmetric score for **general Good–Mittal amalgamation paradoxes** (both $`\hat{\beta}_S`$ and $`\hat{\beta}_{\neg S}`$ strictly above or strictly below $`\hat{\beta}_D`$), catching multi-group ($`K \ge 3`$) paradoxes and non-reversing distortion.
-- **Composite-Null Intersection–Union Calibration (`p_amalg`)** — pairs residual permutation ($`p_{\mathrm{resid}}`$) with exposure permutation ($`p_{\mathrm{exp}}`$, which preserves arbitrary group intercept differences $`f(W)`$) and reports $`p_{\mathrm{amalg}} = \max(p_{\mathrm{resid}}, p_{\mathrm{exp}})`$, preventing false alarms under pure group-intercept shifts, pure exposure shifts, ordinary effect modification, and large depth-2 search spaces.
+`simpson-emm` shares one documented configuration (`DiagnosticConfig`) identically across its Python API, CLI, and browser engine:
+- **Native $`K`$-way categorical partitions ($`K \le 30`$)** — captures multi-level confounders (such as 12 clinics or 18 admitting medical specialties) that binary support thresholds otherwise drop.
+- **Atomic binary splits & full $`2^d`$ symbolic cross-classifications** (arbitrary `max_depth`, default `2`) — evaluates depth-$`d`$ conjunctions via their full $`2^d`$-cell cross-classification rather than binary $`(S, \neg S)`$, eliminating rule-induced Berkson collider bias under crossed exposure-and-intercept nulls, with deterministic stable tie-breaking and full `equivalent_rules` grouping.
+- **Exact paired Wald distortion statistic (`Q_Shift`) & 95% CI** — computes the exact heteroscedasticity-robust paired influence-function sandwich standard error for $`\hat{\Delta}(P) = \hat{\beta}_{\mathrm{within}}(P) - \hat{\beta}_D`$, yielding a proper Wald statistic $`Q_{\mathrm{Shift}}(P) = |\hat{\Delta}(P)| / \widehat{\mathrm{SE}}(\hat{\Delta}(P))`$ and 95% shift confidence interval.
+- **Simultaneous Rademacher multiplier bootstrap (`p_amalg`)** — calibrates the exact reported $`\max_P Q_{\mathrm{Shift}}(P)`$ across all $`M`$ partitions in one matrix multiplication, controlling false alarms at 0.0%–0.6% across linear nulls, pure intercept shifts, pure exposure shifts, crossed nulls, ordinary effect modification, and large search spaces.
+- **Separate multiplicity-adjusted Sign Reversal Confirmation (`Q_Rev`, `p_rev_confirm`)** — separates confirmed sign reversals (`SIMPSON_REVERSAL_ALERT`, requiring significant $`\hat{\beta}_D`$, calibrated distortion, multiplicity-adjusted opposite within-slope, and every supported stratum opposing $`\mathrm{sign}(\hat{\beta}_D)`$) from non-reversing shifts and zero-within-slope spurious trends (`AMALGAMATION_ALERT`).
 
 ---
 
@@ -52,35 +54,51 @@ simpson-emm data/penguins.csv \
   --y bill_depth_mm \
   --hide species \
   --depth 2 \
-  --perms 199
+  --boot 499
 ```
 
 Example output:
 
 ```text
-Dataset: data/penguins.csv (n=333, depth<=2, partitions=87)
-Target:  bill_depth_mm ~ bill_length_mm   |   Pooled OLS slope beta_D = -0.0823
+Dataset: data/penguins.csv (n=333/344 rows used, 47 canonical partitions)
+Config:  depth<=2, support=[0.08, 0.92], min_stratum_n=10, quantiles=(0.33, 0.5, 0.67), B=499, alpha=0.05
+Target:  bill_depth_mm ~ bill_length_mm   |   Pooled OLS beta_D = -0.0823 (HC3 SE=0.0180, p=0.0000)
 Status:  SIMPSON_REVERSAL_ALERT
-Q_Rev   IUT p_amalg = 0.0050 (p_resid=0.0050, p_exp=0.0050, max OLS z=3.58)
-Q_Shift IUT p_amalg = 0.0050 (p_resid=0.0050, p_exp=0.0050, max OLS z=6.32)
+Amalgamation distortion: max Q_Shift = 10.78, p_amalg <= 0.0020 (null q95=3.01)
+Sign reversal confirm:   max Q_Rev   = 2.05, p_rev_confirm = 0.0201 (Bonferroni z_thr=3.07)
+WARNING: Dropped 11 of 344 rows with missing values ({'bill_length_mm': 2, 'bill_depth_mm': 2, 'flipper_length_mm': 2, 'body_mass_g': 2, 'sex': 11}).
 
-Top partitions by Q_Shift (General Amalgamation Paradox):
-Rank  Rule                                         Sup   beta_S  beta_~S   w_B  |dBeta|  Q_Rev Q_Shft
-   1  island=Biscoe ∧ flipper_length_mm>209.44    0.32  +0.1988  +0.0336  0.23   0.1373   2.05   7.06
-   2  flipper_length_mm>209.44 ∧ body_mass_g>405  0.32  +0.2317  +0.0280  0.25   0.1381   1.67   6.56
-   3  flipper_length_mm>209.44                    0.33  +0.2221  +0.0267  0.26   0.1362   1.57   6.43
+Top partitions by Q_Shift (Good-Mittal Amalgamation Paradox):
+  [1] flipper_length_mm<=209.44 × island=Torgersen  (cross_classified, K=3)
+      beta_within=+0.0699  shift=+0.1522 95% CI [+0.1246, +0.1799] (185% of |beta_D|)  w_B=0.32  Q_Shift=10.78  Q_Rev=1.38
+      Stratum slopes range: [+0.0360, +0.2358] (pooled=-0.0823)
+  [2] body_mass_g<=4050.00 × flipper_length_mm<=209.44  (cross_classified, K=3)
+      beta_within=+0.0568  shift=+0.1391 95% CI [+0.1126, +0.1656] (169% of |beta_D|)  w_B=0.28  Q_Shift=10.29  Q_Rev=0.00
+      Stratum slopes range: [-0.0882, +0.2317] (pooled=-0.0823)
+  [3] body_mass_g<=4561.00 × flipper_length_mm<=209.44  (cross_classified, K=4)
+      beta_within=+0.0609  shift=+0.1432 95% CI [+0.1156, +0.1708] (174% of |beta_D|)  w_B=0.27  Q_Shift=10.18  Q_Rev=0.00
+      Stratum slopes range: [-0.4793, +0.6447] (pooled=-0.0823)
+  [4] flipper_length_mm<=209.44  (binary, K=2)
+      Equivalent partitions: flipper_length_mm>209.44
+      beta_within=+0.0539  shift=+0.1362 95% CI [+0.1091, +0.1634] (165% of |beta_D|)  w_B=0.26  Q_Shift=9.83  Q_Rev=1.57
+      Stratum slopes range: [+0.0267, +0.2221] (pooled=-0.0823)
+
+Top partitions by Q_Rev (Sign Reversal Confirmation):
+  [1] flipper_length_mm<=197.00 × island=Torgersen  (cross_classified, K=3)
+      beta_within=+0.0831  shift=+0.1654 95% CI [+0.1265, +0.2043] (201% of |beta_D|)  w_B=0.39  Q_Shift=8.34  Q_Rev=2.05
+      Stratum slopes range: [+0.0458, +0.1563] (pooled=-0.0823)
 ```
-
-Without ever seeing `species`, depth-2 EMM automatically reconstructs Gentoo penguins via `island=Biscoe ∧ flipper_length_mm>209.44`.
 
 CLI options:
 - `--x`, `--y`: numeric exposure and outcome column names (required).
-- `--features COL1 COL2 ...`: optional explicit list of descriptor columns to search (defaults to all other columns).
+- `--features COL1 COL2 ...`: explicit list of descriptor columns to search (defaults to all other columns).
 - `--hide COL1 ...`: columns to exclude from the search.
-- `--depth INT`: maximum number of features per rule / conjunction depth (any integer ≥ 1, default `2`; e.g. `--depth 3` searches up to 3-feature conjunctions).
-- `--max-candidates INT`: safety cap on candidate rules for deeper searches (default `10000`; `0` for unlimited).
-- `--min-support FLOAT`: minimum subgroup support fraction (default `0.08`).
-- `--perms INT`: permutations per branch for `p_amalg` (default `199`; use `499` for publication runs).
+- `--depth INT`: maximum number of features per rule (any integer ≥ 1; default `2`).
+- `--min-support FLOAT`: minimum binary split support fraction (default `0.08`, yielding `[0.08, 0.92]`).
+- `--boot INT`: Rademacher multiplier bootstrap replicates for `p_amalg` (default `499`; use `999` for publication runs).
+- `--max-candidates INT`: safety cap on candidate partitions for deeper searches (default `10000`; `0` for unlimited).
+- `--top-k INT`: number of top partitions to display (default `5`).
+- `--seed INT`: random seed (default `42`).
 
 ---
 
@@ -90,97 +108,105 @@ CLI options:
 
 ```python
 import pandas as pd
-from simpson_emm import diagnose_simpson_emm
+from simpson_emm import DiagnosticConfig, diagnose_simpson_emm
 
-df = pd.read_csv("data/penguins.csv").dropna()
+df = pd.read_csv("data/penguins.csv")
 
+cfg = DiagnosticConfig(max_depth=2, min_support=0.08, n_bootstrap=499, seed=42)
 res = diagnose_simpson_emm(
     df,
     x_col="bill_length_mm",
     y_col="bill_depth_mm",
-    feature_cols=["island", "sex", "flipper_length_mm", "body_mass_g"],  # species hidden!
-    max_depth=2,          # set to 1, 2, 3, ... for max features per rule
-    n_permutations=199,
+    feature_cols=["island", "sex", "flipper_length_mm", "body_mass_g"],  # species hidden
+    config=cfg,
 )
 
-print(res["status"], f"beta_D={res['beta_global']:+.4f}")
-print("Q_Shift IUT p_amalg:", res["cal_q_shift"].p_value)
-print("Q_Rev   IUT p_amalg:", res["cal_q_rev"].p_value)
+cal = res["calibration"]
+op = "<=" if cal.p_amalg_is_floor else "="
+print(res["status"], f"beta_D={cal.beta_global:+.4f}", f"p_amalg {op} {cal.p_amalg:.4f}", f"p_rev={cal.p_rev_confirm:.4f}")
+for w in res["warnings"]:
+    print("WARNING:", w)
 
 for r in res["top_q_shift"][:3]:
+    lo, hi = r.ci95_shift
     print(
-        f"{r.rule.rule_id:45s}  beta_S={r.beta_sub:+.3f}  beta_~S={r.beta_comp:+.3f}  "
+        f"{r.rule.rule_id}  (K={r.n_valid_strata})  "
+        f"shift={r.slope_shift:+.4f} [{lo:+.4f}, {hi:+.4f}] ({100*r.rel_slope_shift:.0f}%)  "
         f"w_B={r.w_between:.2f}  Q_Shift={r.q_shift:.2f}  Q_Rev={r.q_rev:.2f}"
     )
 ```
 
-#### Lower-level API (custom pools, conventional EMM signatures, & post-REML re-audits)
+#### Lower-level API (custom pools, published baselines, & post-REML re-audits)
 
 ```python
+import pandas as pd
 from simpson_emm import (
-    build_candidate_pool,
-    score_simpson_emm,
-    calibrate_simpson_emm,
-    analyze_conventional_emm_signatures,
+    DiagnosticConfig,
+    build_partition_pool,
+    evaluate_partition_pool,
+    evaluate_leman_emm,
+    evaluate_cooks_emm,
     cross_fit_double_residualize,
 )
 
+df = pd.read_csv("data/penguins.csv").dropna().reset_index(drop=True)
 x = df["bill_length_mm"].to_numpy(float)
 y = df["bill_depth_mm"].to_numpy(float)
 
-# 1. Inspect standard regression EMM top-5 signatures (RQ1)
-pool = build_candidate_pool(df, ["species", "island", "sex", "flipper_length_mm", "body_mass_g"], max_depth=1)
-rq1 = analyze_conventional_emm_signatures(x, y, pool, top_k=5)
-print("Conventional EMM top-5 two-sided reversals:", rq1["n_two_sided_reversals"])
+# 1. Compare published regression EMM baselines (Leman 2008, Cook's D 2012) on the same pool
+cfg = DiagnosticConfig(max_depth=1, n_bootstrap=499, seed=42)
+pool = build_partition_pool(df, ["species", "island", "sex", "flipper_length_mm", "body_mass_g"], config=cfg)
+lem = evaluate_leman_emm(x, y, pool, n_bootstrap=499, seed=42)
+cook = evaluate_cooks_emm(x, y, pool, n_permutations=99, seed=42)
+print("Leman max |z|:", round(lem["max_score"], 2), "Cook max D:", round(cook["max_score"], 2))
 
-# 2. Score & calibrate Q_Shift / Q_Rev directly (RQ2–RQ3)
-top_shift = score_simpson_emm(x, y, pool, rank_by="q_shift", use_hc3=True)
-cal_shift = calibrate_simpson_emm(x, y, pool, metric="q_shift", n_permutations=499, mode="intersection_union")
-print("p_amalg:", cal_shift.p_value, "(p_resid:", cal_shift.p_resid, "p_exp:", cal_shift.p_exp, ")")
-
-# 3. Re-audit after fitting a mixed-effects model on `species` -> flags nested `sex` attenuation!
-fit = cross_fit_double_residualize(x, y, groups=df["species"].to_numpy(), random_state=42)
-pool_post = build_candidate_pool(df, ["island", "sex", "flipper_length_mm", "body_mass_g"], max_depth=1)
-top_post = score_simpson_emm(fit.x_tilde, fit.y_tilde, pool_post, rank_by="q_shift", use_hc3=True)
-print("Post-REML top nested amalgamation rule:", top_post[0].rule.rule_id, "Q_Shift=", round(top_post[0].q_shift, 2))
+# 2. Re-audit after 5-fold cross-fitted REML double residualization on `species` -> flags nested `sex` shift
+fit = cross_fit_double_residualize(x, y, groups=df["species"].to_numpy(), n_splits=5, random_state=42)
+pool_post = build_partition_pool(df, ["island", "sex", "flipper_length_mm", "body_mass_g"], config=cfg)
+recs_post, cal_post = evaluate_partition_pool(fit.x_tilde, fit.y_tilde, pool_post)
+top = max(recs_post, key=lambda r: r.q_shift)
+print("Post-REML top nested rule:", top.rule.rule_id, f"Q_Shift={top.q_shift:.2f}", f"shift={top.slope_shift:+.4f}")
 ```
 
 ---
 
 ## How to Interpret Diagnostic Results
 
-An alert from `simpson-emm` is an **exploratory warning**, not an automatic instruction to condition on the flagged rule. Follow three steps:
+An alert from `simpson-emm` is an **exploratory diagnostic**, not an automatic instruction to condition on the flagged partition. Follow four checks:
 
-1. **Read statistical calibration together with practical magnitude:**
-   - Check $`p_{\mathrm{amalg}} = \max(p_{\mathrm{resid}}, p_{\mathrm{exp}}) \le 0.05`$.
-   - Check the **between-part exposure share** `w_B` and **slope distortion** `|beta_within - beta_global|` from Proposition 1 ($`\hat{\beta}_D = w_S \hat{\beta}_S + w_{\neg S} \hat{\beta}_{\neg S} + w_B \hat{\beta}_{\mathrm{between}}`$). On large datasets, a tiny shift (e.g., Pima Diabetes: `w_B = 0.08`, 12% slope change) can reach $`p_{\mathrm{amalg}} = 0.002`$ without being practically important, whereas Statlog Heart (`w_B = 0.21`, 47% slope drop) is substantively meaningful.
-2. **Verify the causal role before adjusting:**
-   - Statistical amalgamation shifts cannot separate a **pre-exposure confounder** (e.g., species, hospital, baseline severity) from a **post-outcome Berkson collider** ($`X \to Z \leftarrow Y`$). **Never condition on a collider.**
-3. **Fit a mixed-effects or stratified model and re-audit:**
-   - Once confounding is confirmed, adjust via a linear mixed-effects or stratified model and optionally re-run `Q_Shift` on the doubly residualized variables (`cross_fit_double_residualize`) to check for nested confounding (such as `sex` within penguin species).
+1. **Read statistical calibration together with practical distortion:**
+   - Check $`p_{\mathrm{amalg}} \le 0.05`$ (and $`p_{\mathrm{rev}} \le 0.05`$ for confirmed sign reversals).
+   - Inspect the slope shift $`\hat{\Delta}(P) = \hat{\beta}_{\mathrm{within}}(P) - \hat{\beta}_D`$, its 95% confidence interval, and relative distortion $`|\hat{\Delta}(P)| / |\hat{\beta}_D|`$, alongside the between-stratum exposure-variance share $`w_B`$. On large datasets, minor shifts (e.g., cleaned Pima Diabetes: 19% shift; Adult Income: 13% shift) can reach $`p_{\mathrm{amalg}} \le 0.001`$, whereas Palmer Penguins (419%), Fisher's Iris (653%), Statlog Heart (54%), and 18-specialty Diabetes EHR (51%) reflect large substantive shifts.
+2. **Check functional form on binary or bounded outcomes:**
+   - Linear OLS slopes fitted to a curved binary logistic outcome can generate non-reversing slope shifts when $`X`$ correlates strongly with an unconfounded covariate. When `simpson-emm` displays a binary-outcome warning, verify the conditional effect with logistic regression.
+3. **Verify the causal role before conditioning:**
+   - Statistical slope shifts cannot separate a **pre-exposure confounder** (e.g., species, clinic, baseline severity) from a **post-outcome Berkson collider** ($`X \to Z \leftarrow Y`$). **Never condition on a collider.**
+4. **Fit a mixed-effects or stratified model and re-audit:**
+   - Once confounding is confirmed, fit a stratified or linear mixed-effects model and optionally re-run `simpson-emm` on 5-fold cross-fitted double residuals (`cross_fit_double_residualize`) to check for nested secondary confounding (such as `sex` within penguin `species`).
 
 ---
 
 ## Interactive Single-File Web Demo ([Live Demo](https://samwalrus.github.io/simpson-emm/))
 
-Visit **[https://samwalrus.github.io/simpson-emm/](https://samwalrus.github.io/simpson-emm/)** or open [`docs/index.html`](docs/index.html) locally in any modern browser (no server, build step, or internet connection needed):
-- **Tab 1 — Live Diagnostic Playground:** Run `simpson-emm` live in-browser with selectable **Max Features / Rule (1–5)** on Palmer Penguins (with one-click `species` hiding), Fisher's Iris, Statlog Heart, an interactive synthetic paradox slider lab (including 2- and 3-feature conjunctions), or **your own uploaded CSV file** (100% local in your browser). Click any rule row to inspect $`(S, \neg S)`$ trend lines and the exact Proposition 1 decomposition bar.
-- **Tab 2 — Paper Benchmarks:** Interactive exploration of all 13 synthetic regimes, the composite-null residual-only vs. exposure-only vs. IUT ablation, the 3-group ρ-sweep, and the 95 → 7,850 partition scaling curve.
-- **Tab 3 — Real-World Suite & Guide:** Interactive 6-dataset dashboard (`w_B` vs. `Q_Shift`) and the Good–Mittal taxonomy reference.
+Visit **[https://samwalrus.github.io/simpson-emm/](https://samwalrus.github.io/simpson-emm/)** or open [`docs/index.html`](docs/index.html) locally in any modern browser (zero server, build step, or network requests):
+- **Tab 1 — Live Diagnostic Playground:** Runs the exact v2 engine ($`K`$-way categorical + $`2^d`$ cross-classification + paired Wald `Q_Shift` + Rademacher multiplier bootstrap + separate reversal confirmation) inside an inline **Web Worker** with live progress and Cancel. Includes RFC 4180 CSV upload (quoted commas, semicolon/tab auto-detection, explicit error & dropped-row reporting, binary string-Y encoding, XSS-safe rendering), selectable **Max Features / Rule (1–5)**, 499/999 bootstrap options, built-in Penguins / Iris / Heart (all 12 attributes) datasets, and a synthetic paradox slider lab (including crossed nulls, zero-within-slope spurious trends, $`K = 12`$ sites, and depth-2/3 conjunctions).
+- **Tab 2 — Paper Benchmarks:** Interactive exploration of all 20 synthetic regimes (1,000 cohorts per primary regime) comparing `simpson-emm` against Leman (2008), Cook's D (2012), and the calibrated $`K`$-way column-pair scan, plus the $`M = 30 \to 2{,}032`$ search-space scaling curve.
+- **Tab 3 — Real-World Suite & Guide:** Interactive 6-dataset uniform depth-2 dashboard ($`w_B`$ vs. relative slope distortion) and the Good–Mittal taxonomy reference.
 
 ---
 
 ## Reproducing the Paper & Running Tests
 
 ```bash
-# Run unit & mathematical property tests (Proposition 1, Corollary 1, scale invariance, IUT composite nulls)
+# Run unit & regression tests (Robinson identity, Corollary 1, scale invariance & HC3,
+# deterministic Iris tie-breaking, crossed nulls, zero-slope, K=12, depth-3, CLI)
 pytest -q
 
 # Optional: download the two larger public datasets (Adult Income & UCI Diabetes 130-US EHR)
 python data/fetch_real_data.py
 python data/fetch_ehr_data.py
 
-# Re-run the full synthetic + real-world benchmark suite (~6-7 min)
+# Re-run the full 1,000-cohort synthetic + 6-dataset real-world benchmark suite (~15 min)
 python simulations/run_simpson_diagnostic.py
 
 # Regenerate all paper figures into outputs/
@@ -194,18 +220,18 @@ python simulations/plot_paper1_figures.py
 ```text
 simpson-emm/
 ├── docs/
-│   └── index.html                       # Self-contained interactive demo & results explorer (GitHub Pages)
+│   └── index.html                       # Self-contained v2 interactive demo & results explorer (GitHub Pages)
 ├── pyproject.toml                       # Package & `simpson-emm` CLI definition
 ├── src/simpson_emm/
-│   ├── simpson_emm.py                   # Core 6-matvec Q_Rev / Q_Shift engine, IUT calibration & API
-│   ├── candidates.py                    # Depth-1 & depth-2 symbolic candidate pool generator
-│   ├── mixed_nuisance.py                # Cross-fitted REML double residualization for post-adjustment audits
+│   ├── candidates.py                    # Shared DiagnosticConfig, K-way & 2^d cross-classified pool, tie-breaking
+│   ├── simpson_emm.py                   # Paired Wald Q_Shift, multiplier bootstrap, reversal confirm & baselines
+│   ├── reml.py                          # Compact 1D REML & 5-fold cross-fitted double residualization
 │   └── cli.py                           # `simpson-emm` command-line tool
 ├── simulations/
-│   ├── run_simpson_diagnostic.py        # Full 13-regime synthetic + 6-dataset real-world benchmark
-│   └── plot_paper1_figures.py           # Generates paper figures in outputs/
+│   ├── run_simpson_diagnostic.py        # 1,000-cohort synthetic + uniform 6-dataset real-world benchmark
+│   └── plot_paper1_figures.py           # Generates v2 publication figures in outputs/
 ├── tests/
-│   └── test_simpson_diagnostic.py       # Unit & property tests
+│   └── test_simpson_diagnostic.py       # 9 unit & regression tests
 ├── data/                                # Included CSVs (Penguins, Pima, Heart) + fetch scripts
 ├── outputs/                             # Saved benchmark JSON & publication figures
 └── paper/                               # Manuscript LaTeX source (`main.tex`), `references.bib`, and `main.pdf`

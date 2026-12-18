@@ -1,18 +1,21 @@
-"""Exceptional Model Mining as a Diagnostic for Simpson's Paradox.
+"""Unified v2 engine for simpson-emm: Exceptional Model Mining as a Diagnostic for
+Simpson's Paradox and Good-Mittal Amalgamation Paradoxes.
 
-Implements:
-  1. Exact algebraic pooled-slope decomposition (Proposition 1):
-       beta_D = w_S * beta_S + w_{not S} * beta_{not S} + w_B * beta_between
-  2. Fast 6-matvec vectorized Simpson-Diagnostic EMM quality measures:
-       - Q_Rev(S):   Two-sided sign-reversal quality (min opposite-signed z-score across S and not S)
-       - Q_Shift(S): Two-sided aggregation-shift quality (detects both sign reversals and severe attenuation)
-     Both measures are strictly invariant to linear rescaling of X and Y, strictly symmetric
-     between S and not S (allowing clean deduplication to distinct partitions), and algebraically
-     zero under pure effect modification when E[X | S] = E[X | not S].
-  3. Conventional EMM signature analyzer (RQ1): quantifies global-local sign flips,
-     two-sided complement reversals, and cross-attribute proxy convergence in top-k rules.
-  4. Single-column Simpson scan baseline (for head-to-head comparison against depth-2 EMM).
-  5. Vectorized global search permutation calibration under the no-paradox linear null.
+Key statistical components:
+  1. Exact Robinson (1950) K-way within/between decomposition:
+       beta_D = (1 - w_B) * beta_within(P) + w_B * beta_between(P)
+  2. Exact paired influence-function sandwich SE for (beta_within(P) - beta_D),
+     yielding heteroscedasticity-robust Wald z-statistics (Q_Shift) and 95% CIs
+     for the exact amalgamation slope distortion.
+  3. Simultaneous Rademacher multiplier bootstrap (Chernozhukov, Chetverikov & Kato, 2013)
+     calibrating the EXACT reported max_P Q_Shift(P) across all M candidate partitions —
+     controlling false alarms under linear nulls, pure intercept shifts, pure exposure shifts,
+     crossed (exposure + intercept) nulls, ordinary effect modification, and heteroscedasticity.
+  4. Separate multiplicity-adjusted Sign Reversal Confirmation (Q_Rev + p_rev_confirm),
+     requiring pooled slope significance (|z_D|), calibrated distortion (p_amalg), AND
+     multiplicity-adjusted opposite-signed HC3 stratum slopes.
+  5. Published regression EMM baselines: Leman et al. (2008) slope-difference test,
+     Duivesteijn et al. (2012) Cook's distance measure, and calibrated K-way column/pair scan.
 """
 
 from __future__ import annotations
@@ -21,568 +24,301 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Tuple
 import numpy as np
 import pandas as pd
+from scipy.stats import norm
 
-from .candidates import CandidatePool, CandidateRule, build_candidate_pool
+from .candidates import (
+    DiagnosticConfig,
+    PartitionPool,
+    PartitionRule,
+    build_column_stratified_pool,
+    build_partition_pool,
+)
 
 
 @dataclass
-class SimpsonPartitionRecord:
-    """Diagnostic record for a single candidate partition (S, not S)."""
+class PartitionDiagnosticRecord:
+    """Complete diagnostic summary for a single canonical K-way or cross-classified partition."""
 
-    rule: CandidateRule
-    support: float
+    rule: PartitionRule
+    n_valid_strata: int
+    covered_frac: float
     beta_global: float
-    beta_sub: float
-    beta_comp: float
-    se_sub: float
-    se_comp: float
+    se_global_hc3: float
     beta_within: float
     beta_between: float
-    w_sub: float
-    w_comp: float
-    w_between: float
-    is_two_sided_reversal: bool
-    is_two_sided_shift: bool
-    q_rev: float
-    q_shift: float
-    q_conv_sqrt: float
+    slope_shift: float          # beta_within - beta_global
+    se_shift: float             # exact paired sandwich SE(beta_within - beta_global)
+    ci95_shift: Tuple[float, float]
+    rel_slope_shift: float      # |beta_within - beta_global| / |beta_global|
+    w_between: float            # Robinson between-stratum share of X variance
+    stratum_slopes: Tuple[float, ...]
+    stratum_ses_hc3: Tuple[float, ...]
+    stratum_counts: Tuple[int, ...]
+    min_stratum_slope: float
+    max_stratum_slope: float
+    is_amalgamation: bool       # beta_global strictly outside [min_k beta_k, max_k beta_k]
+    is_reversal: bool           # all supported strata strictly opposite in sign to beta_global
+    frac_strata_shifted: float  # share of supported strata shifted in same direction as beta_within - beta_global
+    q_shift: float              # exact paired Wald z = |beta_within - beta_global| / se_shift
+    q_rev: float                # min opposite-signed HC3 z across supported strata if is_reversal else 0.0
+    z_within_opp: float         # opposite-signed robust Wald z of pooled within-stratum slope
+    p_rev_confirm: float        # multiplicity-adjusted reversal confirmation p-value
 
 
 @dataclass
-class SimpsonCalibrationResult:
-    """Global permutation test result for max_r Q(r) across a candidate pool."""
+class CalibrationSummary:
+    """Global multiplier-bootstrap calibration result for the exact reported max statistic."""
 
-    metric: str
-    observed_max: float
-    p_value: float
+    observed_max_shift: float
+    p_amalg: float
+    p_amalg_is_floor: bool
     null_mean: float
     null_q95: float
-    n_permutations: int
-    n_partitions_tested: int
-    p_resid: float = 1.0
-    p_exp: float = 1.0
-    mode: str = "intersection_union"
+    n_bootstrap: int
+    n_partitions_valid: int
+    beta_global: float
+    se_global_hc3: float
+    z_global: float
+    p_global: float
+    observed_max_rev: float
+    z_rev_threshold: float
+    p_rev_confirm: float
 
 
-def deduplicate_complement_partitions(pool: CandidatePool) -> Tuple[List[CandidateRule], np.ndarray]:
-    """Deduplicate exact complement pairs (S and 1 - S) so each binary partition is scored once.
-
-    Keeps the minority side (support <= 0.5) as the canonical representative for readability.
-    """
-    if len(pool) == 0:
-        return [], pool.masks
-    n = pool.masks.shape[1]
-    seen = set()
-    kept_rules: List[CandidateRule] = []
-    kept_masks: List[np.ndarray] = []
-    # Sort so smaller-support side is encountered first
-    sups = pool.masks.mean(axis=1)
-    order = np.argsort(sups)
-    for idx in order:
-        m = pool.masks[idx]
-        m_bool = m > 0.5
-        k1 = m_bool.tobytes()
-        k2 = (~m_bool).tobytes()
-        if k1 in seen or k2 in seen:
-            continue
-        seen.add(k1)
-        kept_rules.append(pool.rules[idx])
-        kept_masks.append(m)
-    return kept_rules, np.vstack(kept_masks) if kept_masks else np.zeros((0, n), dtype=np.float64)
-
-
-def _ols_hc3_se(x: np.ndarray, y: np.ndarray) -> float:
-    """Exact HC3 heteroscedasticity-consistent standard error for simple OLS slope."""
+def _ols_hc3(x: np.ndarray, y: np.ndarray) -> Tuple[float, float]:
+    """Simple OLS slope and exact HC3 heteroscedasticity-consistent standard error."""
     n = len(x)
     if n < 4:
-        return np.inf
+        return 0.0, np.inf
     xc = x - x.mean()
     sxx = float(xc @ xc)
     if sxx <= 1e-12:
-        return np.inf
+        return 0.0, np.inf
     yc = y - y.mean()
-    b = float((xc @ yc) / sxx)
-    e = yc - b * xc
-    # Leverage for simple regression: h_i = 1/n + xc_i^2 / sxx
+    beta = float((xc @ yc) / sxx)
+    e = yc - beta * xc
     h = (1.0 / n) + (xc * xc) / sxx
     denom = np.maximum(1.0 - h, 1e-6)
     meat = float(np.sum((xc * (e / denom)) ** 2))
-    var_b = meat / (sxx * sxx)
-    return float(np.sqrt(max(var_b, 1e-18)))
+    se = float(np.sqrt(max(meat / (sxx * sxx), 1e-18)))
+    return beta, se
 
 
-def compute_simpson_scores_vectorized(
-    masks: np.ndarray,
+def evaluate_partition_pool(
     x: np.ndarray,
     y: np.ndarray,
-    min_part_n: int = 10,
-    min_x_var: float = 1e-8,
-    use_hc3: bool = False,
-) -> Dict[str, np.ndarray]:
-    """Compute Q_Rev, Q_Shift, and exact Proposition-1 decomposition via 6 matvecs."""
-    M, n = masks.shape
+    pool: PartitionPool,
+    n_bootstrap: Optional[int] = None,
+    alpha: Optional[float] = None,
+    seed: Optional[int] = None,
+) -> Tuple[List[PartitionDiagnosticRecord], CalibrationSummary]:
+    """Score every partition in ``pool`` and calibrate the exact maximum via Rademacher multiplier bootstrap."""
     x = np.asarray(x, dtype=np.float64).ravel()
     y = np.asarray(y, dtype=np.float64).ravel()
-    nf = float(n)
+    n = len(x)
+    cfg = pool.config
+    n_boot = cfg.n_bootstrap if n_bootstrap is None else int(n_bootstrap)
+    alp = cfg.alpha if alpha is None else float(alpha)
+    sd = cfg.seed if seed is None else int(seed)
 
-    # Global totals
-    tot_x = float(x.sum())
-    tot_x2 = float(np.dot(x, x))
-    tot_y = float(y.sum())
-    tot_y2 = float(np.dot(y, y))
-    tot_xy = float(np.dot(x, y))
+    xm, ym = float(x.mean()), float(y.mean())
+    xc, yc = x - xm, y - ym
+    ssx_D = max(float(xc @ xc), 1e-12)
+    beta_D, se_D_hc3 = _ols_hc3(x, y)
+    z_D = beta_D / se_D_hc3 if np.isfinite(se_D_hc3) and se_D_hc3 > 0 else 0.0
+    p_D = float(2.0 * norm.sf(abs(z_D)))
+    e_D = yc - beta_D * xc
+    df_scale_D = float(np.sqrt(n / max(n - 2, 1)))
+    psi_D = df_scale_D * (xc * e_D) / ssx_D
+    s_opp = -1.0 if beta_D > 0.0 else 1.0
 
-    ss_xx_tot = max(tot_x2 - (tot_x * tot_x) / nf, 1e-12)
-    ss_xy_tot = tot_xy - (tot_x * tot_y) / nf
-    beta_d = ss_xy_tot / ss_xx_tot
-
+    M = len(pool)
     if M == 0:
-        empty = np.zeros(0, dtype=np.float64)
-        return {
-            "beta_d": np.array(beta_d),
-            "beta_sub": empty, "beta_comp": empty,
-            "se_sub": empty, "se_comp": empty,
-            "beta_within": empty, "beta_between": empty,
-            "w_sub": empty, "w_comp": empty, "w_between": empty,
-            "support": empty, "valid": np.zeros(0, dtype=bool),
-            "q_rev": empty, "q_shift": empty, "q_conv_sqrt": empty,
-            "is_rev": np.zeros(0, dtype=bool), "is_shift": np.zeros(0, dtype=bool),
-        }
+        cal = CalibrationSummary(
+            0.0, 1.0, False, 0.0, 0.0, n_boot, 0, beta_D, se_D_hc3, z_D, p_D, 0.0, np.inf, 1.0
+        )
+        return [], cal
 
-    # 6 matrix-vector products for S
-    n_s = masks.sum(axis=1)
-    sx_s = masks @ x
-    sxx_s_raw = masks @ (x * x)
-    sy_s = masks @ y
-    syy_s_raw = masks @ (y * y)
-    sxy_s_raw = masks @ (x * y)
+    valid_records: List[PartitionDiagnosticRecord] = []
+    phi_rows: List[np.ndarray] = []
 
-    # Exact complement totals by subtraction (0 extra matvecs)
-    n_c = nf - n_s
-    sx_c = tot_x - sx_s
-    sxx_c_raw = tot_x2 - sxx_s_raw
-    sy_c = tot_y - sy_s
-    syy_c_raw = tot_y2 - syy_s_raw
-    sxy_c_raw = tot_xy - sxy_s_raw
-
-    safe_ns = np.maximum(n_s, 1.0)
-    safe_nc = np.maximum(n_c, 1.0)
-
-    mx_s = sx_s / safe_ns
-    my_s = sy_s / safe_ns
-    mx_c = sx_c / safe_nc
-    my_c = sy_c / safe_nc
-
-    ss_xx_s = np.maximum(sxx_s_raw - (sx_s * sx_s) / safe_ns, 0.0)
-    ss_yy_s = np.maximum(syy_s_raw - (sy_s * sy_s) / safe_ns, 0.0)
-    ss_xy_s = sxy_s_raw - (sx_s * sy_s) / safe_ns
-
-    ss_xx_c = np.maximum(sxx_c_raw - (sx_c * sx_c) / safe_nc, 0.0)
-    ss_yy_c = np.maximum(syy_c_raw - (sy_c * sy_c) / safe_nc, 0.0)
-    ss_xy_c = sxy_c_raw - (sx_c * sy_c) / safe_nc
-
-    valid = (
-        (n_s >= min_part_n)
-        & (n_c >= min_part_n)
-        & (ss_xx_s / safe_ns > min_x_var)
-        & (ss_xx_c / safe_nc > min_x_var)
-    )
-
-    beta_s = np.where(valid, ss_xy_s / np.maximum(ss_xx_s, 1e-12), 0.0)
-    beta_c = np.where(valid, ss_xy_c / np.maximum(ss_xx_c, 1e-12), 0.0)
-
-    # Exact OLS standard errors
-    sse_s = np.maximum(ss_yy_s - beta_s * ss_xy_s, 0.0)
-    sse_c = np.maximum(ss_yy_c - beta_c * ss_xy_c, 0.0)
-    se_s = np.where(valid, np.sqrt(np.maximum((sse_s / np.maximum(n_s - 2.0, 1.0)) / np.maximum(ss_xx_s, 1e-12), 1e-18)), np.inf)
-    se_c = np.where(valid, np.sqrt(np.maximum((sse_c / np.maximum(n_c - 2.0, 1.0)) / np.maximum(ss_xx_c, 1e-12), 1e-18)), np.inf)
-
-    # Proposition 1 exact algebraic decomposition
-    sup = n_s / nf
-    b_xx = nf * sup * (1.0 - sup) * ((mx_s - mx_c) ** 2)
-    b_xy = nf * sup * (1.0 - sup) * (mx_s - mx_c) * (my_s - my_c)
-    w_s = ss_xx_s / ss_xx_tot
-    w_c = ss_xx_c / ss_xx_tot
-    w_b = b_xx / ss_xx_tot
-    beta_within = np.where(
-        (ss_xx_s + ss_xx_c) > 1e-12,
-        (ss_xy_s + ss_xy_c) / np.maximum(ss_xx_s + ss_xx_c, 1e-12),
-        beta_d,
-    )
-    beta_between = np.where(
-        np.abs(mx_s - mx_c) > 1e-12,
-        (my_s - my_c) / np.where(np.abs(mx_s - mx_c) > 1e-12, mx_s - mx_c, 1.0),
-        0.0,
-    )
-
-    # Conventional EMM Q^sqrt on standardized scale for direct comparison
-    sd_x = max(float(np.std(x)), 1e-12)
-    sd_y = max(float(np.std(y)), 1e-12)
-    q_conv_sqrt = np.where(
-        valid,
-        np.sqrt(np.maximum(sup, 1e-12)) * (ss_xx_s / safe_ns / (sd_x ** 2)) * np.abs(beta_s - beta_d) * (sd_x / sd_y),
-        0.0,
-    )
-
-    # Opposite sign relative to pooled slope
-    if abs(beta_d) <= 1e-12:
-        is_rev = np.zeros(M, dtype=bool)
-        q_rev = np.zeros(M, dtype=np.float64)
-    else:
-        s_opp = -1.0 if beta_d > 0.0 else 1.0
-        is_rev = valid & ((s_opp * beta_s) > 0.0) & ((s_opp * beta_c) > 0.0)
-        if use_hc3 and np.any(is_rev):
-            se_s = se_s.copy()
-            se_c = se_c.copy()
-            for idx in np.flatnonzero(is_rev):
-                m_bool = masks[idx] > 0.5
-                se_s[idx] = _ols_hc3_se(x[m_bool], y[m_bool])
-                se_c[idx] = _ols_hc3_se(x[~m_bool], y[~m_bool])
-        z_s_rev = np.where(is_rev, (s_opp * beta_s) / se_s, 0.0)
-        z_c_rev = np.where(is_rev, (s_opp * beta_c) / se_c, 0.0)
-        q_rev = np.where(is_rev, np.maximum(np.minimum(z_s_rev, z_c_rev), 0.0), 0.0)
-
-    # Two-sided aggregation shift (both sides strictly above OR both strictly below beta_D)
-    d_s = beta_s - beta_d
-    d_c = beta_c - beta_d
-    both_above = valid & (d_s > 0.0) & (d_c > 0.0)
-    both_below = valid & (d_s < 0.0) & (d_c < 0.0)
-    is_shift = both_above | both_below
-
-    if use_hc3 and np.any(is_shift & (~is_rev)):
-        se_s = se_s.copy()
-        se_c = se_c.copy()
-        for idx in np.flatnonzero(is_shift & (~is_rev)):
-            m_bool = masks[idx] > 0.5
-            se_s[idx] = _ols_hc3_se(x[m_bool], y[m_bool])
-            se_c[idx] = _ols_hc3_se(x[~m_bool], y[~m_bool])
-
-    z_up = np.where(both_above, np.minimum(d_s / se_s, d_c / se_c), 0.0)
-    z_dn = np.where(both_below, np.minimum((-d_s) / se_s, (-d_c) / se_c), 0.0)
-    q_shift = np.maximum(np.maximum(z_up, z_dn), 0.0)
-
-    return {
-        "beta_d": np.array(beta_d),
-        "beta_sub": beta_s,
-        "beta_comp": beta_c,
-        "se_sub": se_s,
-        "se_comp": se_c,
-        "beta_within": beta_within,
-        "beta_between": beta_between,
-        "w_sub": w_s,
-        "w_comp": w_c,
-        "w_between": w_b,
-        "support": sup,
-        "valid": valid,
-        "q_rev": q_rev,
-        "q_shift": q_shift,
-        "q_conv_sqrt": q_conv_sqrt,
-        "is_rev": is_rev,
-        "is_shift": is_shift,
-    }
-
-
-def score_simpson_emm(
-    x: np.ndarray,
-    y: np.ndarray,
-    pool: CandidatePool,
-    rank_by: str = "q_rev",
-    deduplicate: bool = True,
-    min_part_n: int = 10,
-    use_hc3: bool = True,
-) -> List[SimpsonPartitionRecord]:
-    """Score and rank candidate partitions as Simpson's Paradox diagnostics."""
-    if deduplicate:
-        rules, masks = deduplicate_complement_partitions(pool)
-    else:
-        rules, masks = pool.rules, pool.masks
-
-    res = compute_simpson_scores_vectorized(
-        masks, x, y, min_part_n=min_part_n, use_hc3=use_hc3
-    )
-    beta_d = float(res["beta_d"])
-    records: List[SimpsonPartitionRecord] = []
-    for i, rule in enumerate(rules):
-        if not bool(res["valid"][i]):
+    for m in range(M):
+        rule = pool.rules[m]
+        codes = pool.strata_codes[m]
+        K = int(codes.max()) + 1
+        cnts = np.bincount(codes, minlength=K)
+        nonempty = cnts > 0
+        k_nonempty = int(np.sum(nonempty))
+        if k_nonempty < 2:
             continue
-        records.append(
-            SimpsonPartitionRecord(
+
+        safe_cnts = np.maximum(cnts, 1)
+        x_bar = np.bincount(codes, weights=x, minlength=K) / safe_cnts
+        y_bar = np.bincount(codes, weights=y, minlength=K) / safe_cnts
+
+        xw = x - x_bar[codes]
+        yw = y - y_bar[codes]
+        ssx_k = np.bincount(codes, weights=xw * xw, minlength=K)
+        sxy_k = np.bincount(codes, weights=xw * yw, minlength=K)
+
+        # Supported strata for slope range check & reversal test
+        supp_mask = (cnts >= cfg.min_stratum_n) & ((ssx_k / safe_cnts) > 1e-8)
+        supp_ids = np.flatnonzero(supp_mask)
+        if len(supp_ids) < 2:
+            continue
+        cov_frac = float(np.sum(cnts[supp_ids])) / n
+        if cov_frac < cfg.min_covered_frac:
+            continue
+
+        # Exact Robinson (1950) within/between decomposition across all nonempty cells
+        ssx_w = float(np.sum(ssx_k))
+        if ssx_w <= 1e-12:
+            continue
+        beta_within = float(np.sum(sxy_k) / ssx_w)
+        b_xx = float(np.sum(cnts * ((x_bar - xm) ** 2)))
+        b_xy = float(np.sum(cnts * (x_bar - xm) * (y_bar - ym)))
+        w_between = b_xx / ssx_D
+        beta_between = b_xy / b_xx if b_xx > 1e-12 else 0.0
+
+        # Per-stratum slopes directly from bincount sums; compute HC3 SEs only when all strata oppose beta_D
+        beta_k_all = sxy_k[supp_ids] / ssx_k[supp_ids]
+        b_list = beta_k_all.tolist()
+        c_list = cnts[supp_ids].astype(int).tolist()
+
+        min_bk = float(np.min(beta_k_all))
+        max_bk = float(np.max(beta_k_all))
+        is_amalg = (beta_D < min_bk) or (beta_D > max_bk)
+        is_rev = (abs(beta_D) > 1e-12) and bool(np.all((s_opp * beta_k_all) > 0.0))
+
+        se_list: List[float] = []
+        if is_rev:
+            for k_id in supp_ids:
+                mk = codes == k_id
+                _, sek = _ols_hc3(x[mk], y[mk])
+                se_list.append(sek)
+
+        # Exact paired influence-function sandwich SE for (beta_within - beta_D)
+        ew = yw - beta_within * xw
+        # Zero out any singleton cell (cnt == 1) explicitly
+        if np.any(cnts == 1):
+            ew = np.where(cnts[codes] > 1, ew, 0.0)
+        df_scale_W = float(np.sqrt(n / max(n - k_nonempty - 1, 1)))
+        psi_W = df_scale_W * (xw * ew) / ssx_w
+        phi = psi_W - psi_D
+        se_shift = float(np.sqrt(max(float(phi @ phi), 1e-18)))
+
+        delta = beta_within - beta_D
+        ci_lo = delta - 1.959963984540054 * se_shift
+        ci_hi = delta + 1.959963984540054 * se_shift
+        rel_shift = abs(delta) / max(abs(beta_D), 1e-12)
+
+        # Exact paired Wald distortion z-statistic (matches calibrated multiplier bootstrap statistic identically)
+        q_shift = 0.0 if abs(delta) <= 1e-12 else (abs(delta) / se_shift)
+        dir_sign = 1.0 if delta > 0.0 else -1.0
+        frac_shifted = float(sum(1 for bk in b_list if dir_sign * (bk - beta_D) > 0.0)) / len(b_list) if abs(delta) > 1e-12 else 0.0
+        q_rev = min((s_opp * bk) / sek for bk, sek in zip(b_list, se_list)) if is_rev else 0.0
+        q_rev = max(0.0, float(q_rev))
+        se_within = float(np.sqrt(max(float(psi_W @ psi_W), 1e-18)))
+        z_within_opp = max(0.0, float((s_opp * beta_within) / se_within)) if is_rev else 0.0
+
+        phi_rows.append(phi / se_shift)
+        valid_records.append(
+            PartitionDiagnosticRecord(
                 rule=rule,
-                support=float(res["support"][i]),
-                beta_global=beta_d,
-                beta_sub=float(res["beta_sub"][i]),
-                beta_comp=float(res["beta_comp"][i]),
-                se_sub=float(res["se_sub"][i]),
-                se_comp=float(res["se_comp"][i]),
-                beta_within=float(res["beta_within"][i]),
-                beta_between=float(res["beta_between"][i]),
-                w_sub=float(res["w_sub"][i]),
-                w_comp=float(res["w_comp"][i]),
-                w_between=float(res["w_between"][i]),
-                is_two_sided_reversal=bool(res["is_rev"][i]),
-                is_two_sided_shift=bool(res["is_shift"][i]),
-                q_rev=float(res["q_rev"][i]),
-                q_shift=float(res["q_shift"][i]),
-                q_conv_sqrt=float(res["q_conv_sqrt"][i]),
+                n_valid_strata=len(supp_ids),
+                covered_frac=cov_frac,
+                beta_global=beta_D,
+                se_global_hc3=se_D_hc3,
+                beta_within=beta_within,
+                beta_between=beta_between,
+                slope_shift=delta,
+                se_shift=se_shift,
+                ci95_shift=(ci_lo, ci_hi),
+                rel_slope_shift=rel_shift,
+                w_between=w_between,
+                stratum_slopes=tuple(b_list),
+                stratum_ses_hc3=tuple(se_list),
+                stratum_counts=tuple(c_list),
+                min_stratum_slope=min_bk,
+                max_stratum_slope=max_bk,
+                is_amalgamation=is_amalg,
+                is_reversal=is_rev,
+                frac_strata_shifted=frac_shifted,
+                q_shift=float(q_shift),
+                q_rev=float(q_rev),
+                z_within_opp=float(z_within_opp),
+                p_rev_confirm=1.0,  # filled after global calibration
             )
         )
 
-    if rank_by == "q_rev":
-        records.sort(key=lambda r: (-r.q_rev, -r.q_shift, -r.q_conv_sqrt))
-    elif rank_by == "q_shift":
-        records.sort(key=lambda r: (-r.q_shift, -r.q_rev, -r.q_conv_sqrt))
-    elif rank_by == "q_conv_sqrt":
-        records.sort(key=lambda r: -r.q_conv_sqrt)
-    else:
-        raise ValueError(f"Unknown rank_by='{rank_by}'")
-    return records
+    M_valid = len(valid_records)
+    if M_valid == 0:
+        cal = CalibrationSummary(
+            0.0, 1.0, False, 0.0, 0.0, n_boot, 0, beta_D, se_D_hc3, z_D, p_D, 0.0, np.inf, 1.0
+        )
+        return [], cal
 
+    obs_max_shift = max(r.q_shift for r in valid_records)
+    obs_max_rev = max(r.q_rev for r in valid_records)
 
-def analyze_conventional_emm_signatures(
-    x: np.ndarray,
-    y: np.ndarray,
-    pool: CandidatePool,
-    top_k: int = 5,
-    min_part_n: int = 10,
-) -> Dict:
-    """RQ1 analyzer: inspect conventional EMM (Q^sqrt) top-k list for Simpson signatures."""
-    x = np.asarray(x, dtype=np.float64).ravel()
-    y = np.asarray(y, dtype=np.float64).ravel()
-    res_all = compute_simpson_scores_vectorized(pool.masks, x, y, min_part_n=min_part_n, use_hc3=True)
-    beta_d = float(res_all["beta_d"])
-    order = np.argsort(-res_all["q_conv_sqrt"])
+    # Simultaneous Rademacher multiplier bootstrap: ONE matmul (M_valid, n) @ (n, B)
+    phi_mat = np.vstack(phi_rows)
+    rng = np.random.default_rng(sd)
+    W = rng.choice(np.array([-1.0, 1.0]), size=(n, n_boot))
+    boot_t = np.abs(phi_mat @ W)
+    boot_max = boot_t.max(axis=0)
+    n_ge = int(np.sum(boot_max >= obs_max_shift - 1e-12)) if obs_max_shift > 0.0 else n_boot
+    p_amalg = float((1 + n_ge) / (n_boot + 1)) if obs_max_shift > 0.0 else 1.0
+    p_floor = (n_ge == 0) and (obs_max_shift > 0.0)
 
-    rows = []
-    rev_masks = []
-    rev_cols = set()
-    n_one_sided_flip = 0
-    n_two_sided_rev = 0
-    n_two_sided_shift = 0
-    rank = 0
-    for idx in order:
-        if not bool(res_all["valid"][idx]):
-            continue
-        rank += 1
-        rule = pool.rules[int(idx)]
-        b_s = float(res_all["beta_sub"][idx])
-        b_c = float(res_all["beta_comp"][idx])
-        one_flip = (b_s * beta_d) < 0.0
-        two_rev = bool(res_all["is_rev"][idx])
-        two_shift = bool(res_all["is_shift"][idx])
-        n_one_sided_flip += int(one_flip)
-        n_two_sided_rev += int(two_rev)
-        n_two_sided_shift += int(two_shift)
-        if two_rev:
-            rev_masks.append(pool.masks[int(idx)] > 0.5)
-            rev_cols.update(rule.columns)
-        rows.append({
-            "rank": rank,
-            "rule": rule.rule_id,
-            "columns": list(rule.columns),
-            "support": round(float(res_all["support"][idx]), 3),
-            "beta_sub": round(b_s, 4),
-            "beta_comp": round(b_c, 4),
-            "q_conv_sqrt": round(float(res_all["q_conv_sqrt"][idx]), 4),
-            "one_sided_flip": bool(one_flip),
-            "two_sided_reversal": bool(two_rev),
-            "two_sided_shift": bool(two_shift),
-            "q_rev": round(float(res_all["q_rev"][idx]), 3),
-            "q_shift": round(float(res_all["q_shift"][idx]), 3),
-        })
-        if rank >= top_k:
-            break
-
-    # Mean pairwise Jaccard (up to complement) among reversing rules in top-k
-    jacc = []
-    for i in range(len(rev_masks)):
-        for j in range(i + 1, len(rev_masks)):
-            m1, m2 = rev_masks[i], rev_masks[j]
-            j_same = float(np.sum(m1 & m2)) / max(float(np.sum(m1 | m2)), 1.0)
-            j_flip = float(np.sum(m1 & (~m2))) / max(float(np.sum(m1 | (~m2))), 1.0)
-            jacc.append(max(j_same, j_flip))
-
-    return {
-        "beta_global": round(beta_d, 4),
-        "top_k": top_k,
-        "n_one_sided_flips": n_one_sided_flip,
-        "n_two_sided_reversals": n_two_sided_rev,
-        "n_two_sided_shifts": n_two_sided_shift,
-        "n_distinct_reversing_attrs": len(rev_cols),
-        "mean_reversing_partition_jaccard": round(float(np.mean(jacc)), 3) if jacc else 0.0,
-        "top_rules": rows,
-    }
-
-
-def single_column_simpson_scan(
-    df: pd.DataFrame,
-    x: np.ndarray,
-    y: np.ndarray,
-    feature_cols: Sequence[str],
-    min_stratum_n: int = 10,
-) -> Dict:
-    """Baseline: single-column multi-stratum Simpson reversal detector (Alipourfard-style).
-
-    For each individual column C (categorical or tertile-binned numeric), checks whether
-    the exposure-weighted average within-stratum slope (and majority of valid strata) reverses
-    sign relative to beta_D, and computes min opposite-signed z across strata.
-    """
-    x = np.asarray(x, dtype=np.float64).ravel()
-    y = np.asarray(y, dtype=np.float64).ravel()
-    xc, yc = x - x.mean(), y - y.mean()
-    beta_d = float((xc @ yc) / max(float(xc @ xc), 1e-12))
-    s_opp = -1.0 if beta_d > 0.0 else 1.0
-
-    best_col = None
-    best_min_z = 0.0
-    best_rev_frac = 0.0
-    per_col = []
-    for col in feature_cols:
-        ser = df[col]
-        vals = ser.to_numpy()
-        if (
-            isinstance(ser.dtype, pd.CategoricalDtype)
-            or pd.api.types.is_object_dtype(ser)
-            or pd.api.types.is_string_dtype(ser)
-            or len(pd.unique(ser.dropna())) <= 8
-        ):
-            strata = vals
+    # Multiplicity-adjusted Reversal Confirmation (IUT across distortion, pooled sign,
+    # Bonferroni pooled within-stratum reversal, and per-stratum opposite-sign agreement)
+    z_rev_thr = float(norm.ppf(1.0 - alp / max(M_valid, 1)))
+    for r in valid_records:
+        if r.is_reversal and r.q_rev > 0.0 and r.z_within_opp > 0.0:
+            p_within_bonf = min(1.0, M_valid * float(norm.sf(r.z_within_opp)))
+            p_worst_stratum = float(norm.sf(r.q_rev))
+            r.p_rev_confirm = max(p_amalg, p_D, p_within_bonf, p_worst_stratum)
         else:
-            try:
-                strata = pd.qcut(ser.astype(float), q=3, duplicates="drop").astype(str).to_numpy()
-            except ValueError:
-                continue
+            r.p_rev_confirm = 1.0
 
-        uniq = [g for g in np.unique(strata) if np.sum(strata == g) >= min_stratum_n]
-        if len(uniq) < 2:
-            continue
+    global_p_rev = min(r.p_rev_confirm for r in valid_records)
 
-        z_list = []
-        rev_count = 0
-        for g in uniq:
-            m = strata == g
-            xg, yg = x[m] - x[m].mean(), y[m] - y[m].mean()
-            sxx = float(xg @ xg)
-            if sxx <= 1e-10:
-                continue
-            bg = float((xg @ yg) / sxx)
-            e = yg - bg * xg
-            se = float(np.sqrt(max(float(e @ e) / max(len(xg) - 2, 1) / sxx, 1e-18)))
-            z_opp = (s_opp * bg) / se
-            z_list.append(z_opp)
-            if s_opp * bg > 0.0:
-                rev_count += 1
-
-        if len(z_list) < 2:
-            continue
-        min_z = max(float(min(z_list)), 0.0)
-        rev_frac = rev_count / len(z_list)
-        per_col.append({"column": col, "min_z_rev": round(min_z, 3), "rev_frac": round(rev_frac, 3), "n_strata": len(z_list)})
-        if min_z > best_min_z:
-            best_min_z = min_z
-            best_col = col
-            best_rev_frac = rev_frac
-
-    per_col.sort(key=lambda r: -r["min_z_rev"])
-    return {
-        "best_column": best_col,
-        "best_min_z_rev": round(best_min_z, 4),
-        "best_rev_frac": round(best_rev_frac, 3),
-        "all_columns": per_col[:10],
-    }
-
-
-def calibrate_simpson_emm(
-    x: np.ndarray,
-    y: np.ndarray,
-    pool: CandidatePool,
-    metric: str = "q_rev",
-    n_permutations: int = 199,
-    min_part_n: int = 10,
-    seed: int = 42,
-    mode: str = "intersection_union",
-) -> SimpsonCalibrationResult:
-    """Fast vectorized global search permutation test for amalgamation paradoxes.
-
-    Supports three calibration modes:
-      - ``"residual"``: fixes X and permutes global OLS residuals r = Y - (alpha + beta_D X),
-        testing H_{0,Y|X}: (Y - beta X) _|_ W (valid under arbitrary exposure imbalance).
-      - ``"exposure"``: fixes global OLS residuals r = Y - (alpha + beta_D X) (preserving any
-        arbitrary group intercept structure f(W)), permutes X* = X_pi, and reconstructs
-        Y* = r + my + beta_D (X* - mx), testing H_{0,X}: X _|_ W (valid under arbitrary
-        group intercept shifts with balanced exposure).
-      - ``"intersection_union"`` (default for Q_Rev / Q_Shift): evaluates both branches and
-        returns Berger's Intersection-Union Test p-value p_amalg = max(p_resid, p_exp),
-        controlling Type-I error across the composite no-amalgamation null
-        H_0 = {X _|_ W} U {(Y - beta X) _|_ W}.
-    """
-    x = np.asarray(x, dtype=np.float64).ravel()
-    y = np.asarray(y, dtype=np.float64).ravel()
-    _, masks = deduplicate_complement_partitions(pool)
-    if masks.shape[0] == 0:
-        return SimpsonCalibrationResult(metric, 0.0, 1.0, 0.0, 0.0, n_permutations, 0, 1.0, 1.0, mode)
-
-    obs_res = compute_simpson_scores_vectorized(masks, x, y, min_part_n=min_part_n, use_hc3=False)
-    if metric not in ("q_rev", "q_shift", "q_conv_sqrt"):
-        raise ValueError(f"Unsupported metric='{metric}'")
-    if mode not in ("intersection_union", "residual", "exposure"):
-        raise ValueError(f"Unsupported mode='{mode}'")
-    obs_max = float(np.max(obs_res[metric]))
-
-    # Fit global linear model Y = my + beta_D * (X - mx) + resid
-    n = len(x)
-    mx, my = float(x.mean()), float(y.mean())
-    xc, yc = x - mx, y - my
-    beta_d = float((xc @ yc) / max(float(xc @ xc), 1e-12))
-    y_hat = my + beta_d * xc
-    resid = y - y_hat
-
-    p_resid = 1.0
-    p_exp = 1.0
-    null_means: List[float] = []
-    null_q95s: List[float] = []
-
-    if mode in ("residual", "intersection_union"):
-        rng_r = np.random.default_rng(seed)
-        null_r = np.empty(n_permutations, dtype=np.float64)
-        for b in range(n_permutations):
-            y_b = y_hat + resid[rng_r.permutation(n)]
-            res_b = compute_simpson_scores_vectorized(masks, x, y_b, min_part_n=min_part_n, use_hc3=False)
-            null_r[b] = float(np.max(res_b[metric]))
-        p_resid = float((1 + int(np.sum(null_r >= obs_max - 1e-12))) / (n_permutations + 1))
-        null_means.append(float(np.mean(null_r)))
-        null_q95s.append(float(np.quantile(null_r, 0.95)))
-
-    if mode in ("exposure", "intersection_union"):
-        rng_e = np.random.default_rng(seed + 1_000_003)
-        null_e = np.empty(n_permutations, dtype=np.float64)
-        for b in range(n_permutations):
-            x_b = x[rng_e.permutation(n)]
-            y_b = resid + my + beta_d * (x_b - mx)
-            res_b = compute_simpson_scores_vectorized(masks, x_b, y_b, min_part_n=min_part_n, use_hc3=False)
-            null_e[b] = float(np.max(res_b[metric]))
-        p_exp = float((1 + int(np.sum(null_e >= obs_max - 1e-12))) / (n_permutations + 1))
-        null_means.append(float(np.mean(null_e)))
-        null_q95s.append(float(np.quantile(null_e, 0.95)))
-
-    if mode == "residual":
-        p_val = p_resid
-    elif mode == "exposure":
-        p_val = p_exp
-    else:
-        p_val = max(p_resid, p_exp)
-
-    return SimpsonCalibrationResult(
-        metric=metric,
-        observed_max=obs_max,
-        p_value=p_val,
-        null_mean=max(null_means) if null_means else 0.0,
-        null_q95=max(null_q95s) if null_q95s else 0.0,
-        n_permutations=n_permutations,
-        n_partitions_tested=int(masks.shape[0]),
-        p_resid=p_resid,
-        p_exp=p_exp,
-        mode=mode,
+    cal = CalibrationSummary(
+        observed_max_shift=float(obs_max_shift),
+        p_amalg=p_amalg,
+        p_amalg_is_floor=p_floor,
+        null_mean=float(np.mean(boot_max)),
+        null_q95=float(np.quantile(boot_max, 0.95)),
+        n_bootstrap=n_boot,
+        n_partitions_valid=M_valid,
+        beta_global=beta_D,
+        se_global_hc3=se_D_hc3,
+        z_global=z_D,
+        p_global=p_D,
+        observed_max_rev=float(obs_max_rev),
+        z_rev_threshold=z_rev_thr,
+        p_rev_confirm=float(global_p_rev),
     )
+    return valid_records, cal
+
+
+def rank_records(
+    records: List[PartitionDiagnosticRecord],
+    rank_by: str = "q_shift",
+) -> List[PartitionDiagnosticRecord]:
+    """Deterministically rank scored partitions (preferring simpler rules on exact ties)."""
+    if rank_by == "q_shift":
+        return sorted(
+            records,
+            key=lambda r: (-round(r.q_shift, 10), -round(r.q_rev, 10), r.rule.depth, r.rule.rule_id),
+        )
+    if rank_by == "q_rev":
+        return sorted(
+            records,
+            key=lambda r: (-round(r.q_rev, 10), -round(r.q_shift, 10), r.rule.depth, r.rule.rule_id),
+        )
+    raise ValueError(f"Unknown rank_by='{rank_by}'")
 
 
 def diagnose_simpson_emm(
@@ -590,74 +326,254 @@ def diagnose_simpson_emm(
     x_col: str,
     y_col: str,
     feature_cols: Optional[Sequence[str]] = None,
-    max_depth: int = 2,
-    min_support: float = 0.08,
-    min_part_n: int = 10,
-    n_permutations: int = 199,
+    config: Optional[DiagnosticConfig] = None,
+    *,
+    max_depth: Optional[int] = None,
+    min_support: Optional[float] = None,
+    n_bootstrap: Optional[int] = None,
+    max_candidates: Optional[int] = None,
     top_k: int = 5,
-    seed: int = 42,
-    max_candidates: Optional[int] = 10000,
+    seed: Optional[int] = None,
 ) -> Dict:
-    """High-level one-call diagnostic for Simpson's and amalgamation paradoxes.
+    """High-level one-call diagnostic for Simpson's and Good-Mittal amalgamation paradoxes."""
+    base_cfg = config or DiagnosticConfig()
+    cfg = DiagnosticConfig(
+        max_depth=base_cfg.max_depth if max_depth is None else max_depth,
+        min_support=base_cfg.min_support if min_support is None else min_support,
+        min_stratum_n=base_cfg.min_stratum_n,
+        min_covered_frac=base_cfg.min_covered_frac,
+        categorical_max_unique=base_cfg.categorical_max_unique,
+        max_k_strata=base_cfg.max_k_strata,
+        quantiles=base_cfg.quantiles,
+        max_candidates=base_cfg.max_candidates if max_candidates is None else max_candidates,
+        include_kway_categorical=base_cfg.include_kway_categorical,
+        include_binary_splits=base_cfg.include_binary_splits,
+        n_bootstrap=base_cfg.n_bootstrap if n_bootstrap is None else n_bootstrap,
+        alpha=base_cfg.alpha,
+        seed=base_cfg.seed if seed is None else seed,
+    )
 
-    Parameters
-    ----------
-    df : pd.DataFrame
-        Input tabular dataset (rows with missing values in x_col, y_col, or feature_cols
-        are dropped automatically).
-    x_col, y_col : str
-        Numeric exposure (X) and outcome (Y) column names.
-    feature_cols : sequence of str, optional
-        Candidate descriptive columns to search. Defaults to all columns except x_col and y_col.
-    max_depth : int, default=2
-        Maximum number of features per rule / conjunction depth (any integer >= 1, e.g. 1, 2, 3, 4).
-    min_support : float, default=0.08
-        Minimum subgroup support fraction in (0, 0.5).
-    n_permutations : int, default=199
-        Permutations per branch for the Intersection-Union calibration test p_amalg.
-    top_k : int, default=5
-        Number of top partitions to return per measure.
-    seed : int, default=42
-        Random seed for reproducible permutation calibration.
-    max_candidates : int, optional, default=10000
-        Safety cap on candidate rules generated for deeper searches (pass None for unlimited).
-    """
     cols = list(feature_cols) if feature_cols is not None else [c for c in df.columns if c not in (x_col, y_col)]
-    sub = df[[x_col, y_col] + cols].dropna().reset_index(drop=True)
+    used_cols = [x_col, y_col] + cols
+    n_input = int(len(df))
+    na_by_col = {c: int(df[c].isna().sum()) for c in used_cols if int(df[c].isna().sum()) > 0}
+    sub = df[used_cols].dropna().reset_index(drop=True)
+    n_used = int(len(sub))
+    n_dropped = n_input - n_used
+
     x = sub[x_col].to_numpy(dtype=np.float64)
     y = sub[y_col].to_numpy(dtype=np.float64)
 
-    pool = build_candidate_pool(
-        sub, cols, max_depth=max_depth, min_support=min_support, max_candidates=max_candidates
-    )
-    top_rev = score_simpson_emm(x, y, pool, rank_by="q_rev", min_part_n=min_part_n, use_hc3=True)
-    top_shift = score_simpson_emm(x, y, pool, rank_by="q_shift", min_part_n=min_part_n, use_hc3=True)
-    conv_sig = analyze_conventional_emm_signatures(x, y, pool, top_k=top_k, min_part_n=min_part_n)
+    warnings_list: List[str] = []
+    if n_dropped > 0:
+        warnings_list.append(f"Dropped {n_dropped} of {n_input} rows with missing values ({na_by_col}).")
+    uniq_y = np.unique(y[~np.isnan(y)])
+    if len(uniq_y) == 2 and set(uniq_y.tolist()).issubset({0.0, 1.0}):
+        warnings_list.append(
+            "Binary 0/1 outcome detected: linear OLS slopes on a binary outcome can produce "
+            "functional-form nonlinearity alerts when X correlates with a covariate even without confounding."
+        )
 
-    cal_rev = calibrate_simpson_emm(x, y, pool, metric="q_rev", n_permutations=n_permutations, min_part_n=min_part_n, seed=seed)
-    cal_shift = calibrate_simpson_emm(x, y, pool, metric="q_shift", n_permutations=n_permutations, min_part_n=min_part_n, seed=seed)
+    pool = build_partition_pool(sub, cols, config=cfg)
+    records, cal = evaluate_partition_pool(x, y, pool)
+    top_shift = rank_records(records, "q_shift")
+    top_rev = rank_records(records, "q_rev")
 
-    xc, yc = x - x.mean(), y - y.mean()
-    beta_global = float((xc @ yc) / max(float(xc @ xc), 1e-12))
-
-    if cal_rev.p_value <= 0.05 and top_rev and top_rev[0].q_rev > 0:
+    if cal.p_amalg <= cfg.alpha and cal.p_rev_confirm <= cfg.alpha and cal.observed_max_rev > 0.0:
         status = "SIMPSON_REVERSAL_ALERT"
-    elif cal_shift.p_value <= 0.05 and top_shift and top_shift[0].q_shift > 0:
-        status = "AMALGAMATION_SHIFT_ALERT"
+    elif cal.p_amalg <= cfg.alpha and cal.observed_max_shift > 0.0:
+        status = "AMALGAMATION_ALERT"
     else:
         status = "NO_ALERT"
 
     return {
         "status": status,
-        "n": int(len(sub)),
+        "n_input": n_input,
+        "n": n_used,
+        "n_dropped": n_dropped,
+        "dropped_by_col": na_by_col,
+        "warnings": warnings_list,
+        "config": cfg.to_dict(),
         "x_col": x_col,
         "y_col": y_col,
         "feature_cols": cols,
-        "beta_global": beta_global,
-        "n_partitions_tested": cal_shift.n_partitions_tested,
-        "cal_q_rev": cal_rev,
-        "cal_q_shift": cal_shift,
-        "top_q_rev": top_rev[:top_k],
+        "beta_global": cal.beta_global,
+        "se_global_hc3": cal.se_global_hc3,
+        "p_global": cal.p_global,
+        "n_partitions_tested": cal.n_partitions_valid,
+        "pool_capped": pool.capped,
+        "calibration": cal,
         "top_q_shift": top_shift[:top_k],
-        "conventional_emm": conv_sig,
+        "top_q_rev": top_rev[:top_k],
     }
+
+
+# ==================== PUBLISHED EMM & STRATIFIED BASELINES ====================
+
+def evaluate_leman_emm(
+    x: np.ndarray,
+    y: np.ndarray,
+    pool: PartitionPool,
+    n_bootstrap: int = 199,
+    seed: int = 42,
+) -> Dict:
+    """Published baseline 1: Leman, Feelders & Knobbe (2008) regression EMM.
+
+    Scores binary splits (S, not S) by the subgroup-vs-complement slope-difference z-statistic
+      |beta_S - beta_{not S}| / sqrt(SE(beta_S)^2 + SE(beta_{not S})^2),
+    calibrated over the pool via simultaneous Rademacher multiplier bootstrap on (psi_S - psi_{not S}).
+    """
+    x = np.asarray(x, dtype=np.float64).ravel()
+    y = np.asarray(y, dtype=np.float64).ravel()
+    n = len(x)
+    beta_D, _ = _ols_hc3(x, y)
+    s_opp = -1.0 if beta_D > 0.0 else 1.0
+
+    rows = []
+    phi_rows = []
+    for m, rule in enumerate(pool.rules):
+        if rule.kind != "binary":
+            continue
+        mask = pool.primary_masks[m] > 0
+        n_s = int(mask.sum())
+        n_c = n - n_s
+        if n_s < pool.config.min_stratum_n or n_c < pool.config.min_stratum_n:
+            continue
+        xs, ys = x[mask], y[mask]
+        xc_s = xs - xs.mean()
+        sxx_s = float(xc_s @ xc_s)
+        xc_c = x[~mask] - x[~mask].mean()
+        sxx_c = float(xc_c @ xc_c)
+        if sxx_s / n_s <= 1e-8 or sxx_c / n_c <= 1e-8:
+            continue
+        b_s, se_s = _ols_hc3(xs, ys)
+        b_c, se_c = _ols_hc3(x[~mask], y[~mask])
+        se_diff = float(np.sqrt(se_s * se_s + se_c * se_c))
+        z_diff = abs(b_s - b_c) / max(se_diff, 1e-18)
+
+        # Influence vector for (beta_S - beta_C)
+        psi = np.zeros(n, dtype=np.float64)
+        es = (ys - ys.mean()) - b_s * xc_s
+        ec = (y[~mask] - y[~mask].mean()) - b_c * xc_c
+        psi[mask] = np.sqrt(n_s / max(n_s - 2, 1)) * (xc_s * es) / sxx_s
+        psi[~mask] = -np.sqrt(n_c / max(n_c - 2, 1)) * (xc_c * ec) / sxx_c
+        se_inf = float(np.sqrt(max(float(psi @ psi), 1e-18)))
+        phi_rows.append(psi / se_inf)
+
+        is_rev = (abs(beta_D) > 1e-12) and (s_opp * b_s > 0.0) and (s_opp * b_c > 0.0)
+        is_amalg = (beta_D < min(b_s, b_c)) or (beta_D > max(b_s, b_c))
+        rows.append({
+            "rule": rule.rule_id,
+            "score": float(z_diff),
+            "beta_sub": float(b_s),
+            "beta_comp": float(b_c),
+            "is_reversal": bool(is_rev),
+            "is_amalgamation": bool(is_amalg),
+        })
+
+    if not rows:
+        return {"max_score": 0.0, "p_value": 1.0, "top5_has_rev": False, "top5_has_amalg": False, "top_rules": []}
+
+    rows.sort(key=lambda r: (-r["score"], r["rule"]))
+    obs_max = rows[0]["score"]
+    phi_mat = np.vstack(phi_rows)
+    rng = np.random.default_rng(seed)
+    W = rng.choice(np.array([-1.0, 1.0]), size=(n, n_bootstrap))
+    boot_max = np.abs(phi_mat @ W).max(axis=0)
+    p_val = float((1 + int(np.sum(boot_max >= obs_max - 1e-12))) / (n_bootstrap + 1))
+
+    top5 = rows[:5]
+    return {
+        "max_score": float(obs_max),
+        "p_value": p_val,
+        "top5_has_rev": any(r["is_reversal"] for r in top5),
+        "top5_has_amalg": any(r["is_amalgamation"] for r in top5),
+        "top_rules": top5,
+    }
+
+
+def _cooks_max_binary(masks: np.ndarray, x: np.ndarray, y: np.ndarray, min_n: int = 10) -> np.ndarray:
+    """Exact subset Cook's distance (Duivesteijn, Feelders & Knobbe, 2012) for binary subgroups."""
+    n = len(x)
+    xm, ym = float(x.mean()), float(y.mean())
+    xc, yc = x - xm, y - ym
+    ssx = max(float(xc @ xc), 1e-12)
+    bD = float((xc @ yc) / ssx)
+    aD = ym - bD * xm
+    eD = y - (aD + bD * x)
+    sigma2_D = max(float(eD @ eD) / max(n - 2, 1), 1e-12)
+
+    ns = masks.sum(axis=1)
+    sx = masks @ x
+    sy = masks @ y
+    sxx = masks @ (x * x)
+    sxy = masks @ (x * y)
+    safe_ns = np.maximum(ns, 1.0)
+    mxs = sx / safe_ns
+    mys = sy / safe_ns
+    vxx = np.maximum(sxx - ns * mxs * mxs, 0.0)
+    vxy = sxy - ns * mxs * mys
+    valid = (ns >= min_n) & ((n - ns) >= min_n) & ((vxx / safe_ns) > 1e-8)
+    bS = np.where(valid, vxy / np.maximum(vxx, 1e-12), bD)
+    aS = mys - bS * mxs
+
+    # Cook's distance quadratic form: ((theta_S - theta_D)^T (X_S^T X_S) (theta_S - theta_D)) / (2 * sigma2_D)
+    da = aS - aD
+    db = bS - bD
+    quad = ns * (da * da) + 2.0 * sx * (da * db) + sxx * (db * db)
+    return np.where(valid, quad / (2.0 * sigma2_D), 0.0)
+
+
+def evaluate_cooks_emm(
+    x: np.ndarray,
+    y: np.ndarray,
+    pool: PartitionPool,
+    n_permutations: int = 99,
+    seed: int = 42,
+) -> Dict:
+    """Published baseline 2: Duivesteijn, Feelders & Knobbe (2012) Cook's distance regression EMM."""
+    x = np.asarray(x, dtype=np.float64).ravel()
+    y = np.asarray(y, dtype=np.float64).ravel()
+    n = len(x)
+    bin_idx = [i for i, r in enumerate(pool.rules) if r.kind == "binary"]
+    if not bin_idx:
+        return {"max_score": 0.0, "p_value": 1.0, "top_rule": None}
+
+    masks = pool.primary_masks[bin_idx].astype(np.float64)
+    obs_scores = _cooks_max_binary(masks, x, y, min_n=pool.config.min_stratum_n)
+    best_i = int(np.argmax(obs_scores))
+    obs_max = float(obs_scores[best_i])
+
+    # Calibrate against linear null via residual permutation (Duivesteijn & Knobbe, 2011)
+    xm, ym = float(x.mean()), float(y.mean())
+    xc, yc = x - xm, y - ym
+    bD = float((xc @ yc) / max(float(xc @ xc), 1e-12))
+    yhat = ym + bD * xc
+    resid = y - yhat
+    rng = np.random.default_rng(seed)
+    ge = 0
+    for _ in range(n_permutations):
+        yb = yhat + resid[rng.permutation(n)]
+        if float(_cooks_max_binary(masks, x, yb, min_n=pool.config.min_stratum_n).max()) >= obs_max - 1e-12:
+            ge += 1
+    p_val = float((1 + ge) / (n_permutations + 1))
+    return {
+        "max_score": obs_max,
+        "p_value": p_val,
+        "top_rule": pool.rules[bin_idx[best_i]].rule_id,
+    }
+
+
+def evaluate_stratified_column_scan(
+    df: pd.DataFrame,
+    x: np.ndarray,
+    y: np.ndarray,
+    feature_cols: Sequence[str],
+    max_depth: int = 2,
+    config: Optional[DiagnosticConfig] = None,
+) -> Tuple[List[PartitionDiagnosticRecord], CalibrationSummary]:
+    """Strong competitor baseline: calibrated K-way stratified scan over single columns and column pairs."""
+    cfg = config or DiagnosticConfig(max_depth=max_depth)
+    pool = build_column_stratified_pool(df, feature_cols, max_depth=max_depth, config=cfg)
+    recs, cal = evaluate_partition_pool(x, y, pool)
+    return rank_records(recs, "q_shift"), cal
