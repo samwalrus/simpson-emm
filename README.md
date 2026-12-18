@@ -4,7 +4,7 @@
 
 `simpson-emm` is a lightweight Python package, CLI, and single-file interactive web app that uses **Exceptional Model Mining (EMM)** to alert analysts when an aggregate linear regression slope $Y \sim X$ may be distorted — exaggerated, obscured, or reversed in sign — by **Simpson's Paradox** or the broader **Good–Mittal amalgamation paradox** (Good & Mittal, 1987), even when the responsible grouping structure is unknown or requires a conjunction of attributes ($a_1 \wedge a_2$).
 
-- **Interactive Web Demo & Results Explorer:** Open [`index.html`](index.html) directly in any browser (zero server required), or visit GitHub Pages once enabled at `https://samwalrus.github.io/simpson-emm/`.
+- **Live Interactive Web Demo & Results Explorer:** **[Try it in your browser → https://samwalrus.github.io/simpson-emm/](https://samwalrus.github.io/simpson-emm/)** (or open [`docs/index.html`](docs/index.html) locally — zero server required).
 - **Paper PDF:** [`paper/main.pdf`](paper/main.pdf) (source in [`paper/main.tex`](paper/main.tex)).
 
 ---
@@ -160,9 +160,9 @@ An alert from `simpson-emm` is an **exploratory warning**, not an automatic inst
 
 ---
 
-## Interactive Single-File Web Demo (`index.html`)
+## Interactive Single-File Web Demo ([Live Demo](https://samwalrus.github.io/simpson-emm/))
 
-Open [`index.html`](index.html) locally in any modern browser (no server, build step, or internet connection needed):
+Visit **[https://samwalrus.github.io/simpson-emm/](https://samwalrus.github.io/simpson-emm/)** or open [`docs/index.html`](docs/index.html) locally in any modern browser (no server, build step, or internet connection needed):
 - **Tab 1 — Live Diagnostic Playground:** Run depth-1/depth-2 `simpson-emm` live in-browser on Palmer Penguins (with one-click `species` hiding), Fisher's Iris, Statlog Heart, an interactive synthetic paradox slider lab, or **your own uploaded CSV file** (100% local in your browser). Click any rule row to inspect $(S, \neg S)$ trend lines and the exact Proposition 1 decomposition bar.
 - **Tab 2 — Paper Benchmarks:** Interactive exploration of all 13 synthetic regimes, the composite-null residual-only vs. exposure-only vs. IUT ablation, the 3-group $\rho$-sweep, and the 95 → 7,850 partition scaling curve.
 - **Tab 3 — Real-World Suite & Guide:** Interactive 6-dataset dashboard (`w_B` vs. `Q_Shift`) and the Good–Mittal taxonomy reference.
@@ -192,7 +192,8 @@ python simulations/plot_paper1_figures.py
 
 ```text
 simpson-emm/
-├── index.html                           # Self-contained interactive demo & results explorer
+├── docs/
+│   └── index.html                       # Self-contained interactive demo & results explorer (GitHub Pages)
 ├── pyproject.toml                       # Package & `simpson-emm` CLI definition
 ├── src/simpson_emm/
 │   ├── simpson_emm.py                   # Core 6-matvec Q_Rev / Q_Shift engine, IUT calibration & API
