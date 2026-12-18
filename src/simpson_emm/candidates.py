@@ -92,11 +92,16 @@ def build_candidate_pool(
     min_support: float = 0.05,
     max_support: float = 0.95,
     quantiles: Sequence[float] = (0.33, 0.50, 0.67),
+    max_candidates: Optional[int] = None,
 ) -> CandidatePool:
-    """Build atomic (depth 1) and conjunctive (depth <= 2) candidate subgroups.
+    """Build atomic (depth 1) and conjunctive (up to ``max_depth`` features) candidate subgroups.
 
     Supports binary (0/1 or bool), categorical/string, and continuous numeric columns.
+    Uses exact level-wise Apriori support pruning and bitmask deduplication so any
+    ``max_depth >= 1`` (e.g., 1, 2, 3, 4) can be searched cleanly.
     """
+    if max_depth < 1:
+        raise ValueError(f"max_depth must be >= 1, got {max_depth}")
     n = len(df)
     predicate_costs = predicate_costs or {}
     path_costs = path_costs or {}
@@ -165,36 +170,50 @@ def build_candidate_pool(
 
     if max_depth >= 2 and len(atomic_rules) >= 2:
         num_a = len(atomic_rules)
-        for i in range(num_a):
-            ri = atomic_rules[i]
-            mi = atomic_masks[i]
-            for j in range(i + 1, num_a):
-                rj = atomic_rules[j]
-                # Do not conjoin two predicates from the same column
-                if ri.columns[0] == rj.columns[0]:
-                    continue
-                mij = mi * atomic_masks[j]
-                sup = float(np.mean(mij))
-                if sup < min_support or sup > max_support:
-                    continue
-                key = mij.tobytes()
-                if key in seen_masks:
-                    continue
-                seen_masks.add(key)
-                preds = (ri.predicates[0], rj.predicates[0])
-                cols = (ri.columns[0], rj.columns[0])
-                all_rules.append(
-                    CandidateRule(
+        prev_level: List[Tuple[int, CandidateRule, np.ndarray]] = [
+            (i, atomic_rules[i], atomic_masks[i]) for i in range(num_a)
+        ]
+        hit_cap = max_candidates is not None and len(all_rules) >= max_candidates
+        for depth in range(2, max_depth + 1):
+            if hit_cap or not prev_level:
+                break
+            next_level: List[Tuple[int, CandidateRule, np.ndarray]] = []
+            for last_idx, parent_rule, parent_mask in prev_level:
+                parent_cols = set(parent_rule.columns)
+                parent_len = len(parent_rule.predicates)
+                for j in range(last_idx + 1, num_a):
+                    rj = atomic_rules[j]
+                    # Do not conjoin two predicates from the same column
+                    if rj.columns[0] in parent_cols:
+                        continue
+                    m_new = parent_mask * atomic_masks[j]
+                    sup = float(np.mean(m_new))
+                    if sup < min_support or sup > max_support:
+                        continue
+                    key = m_new.tobytes()
+                    if key in seen_masks:
+                        continue
+                    seen_masks.add(key)
+                    preds = parent_rule.predicates + rj.predicates
+                    cols = parent_rule.columns + rj.columns
+                    new_rule = CandidateRule(
                         rule_id=" ∧ ".join(preds),
                         predicates=preds,
                         columns=cols,
-                        cost=0.5 * (ri.cost + rj.cost),
-                        path_cost=0.5 * (ri.path_cost + rj.path_cost),
-                        causal_risk=max(ri.causal_risk, rj.causal_risk),
-                        is_collider=(ri.is_collider or rj.is_collider),
+                        cost=(parent_rule.cost * parent_len + rj.cost) / depth,
+                        path_cost=(parent_rule.path_cost * parent_len + rj.path_cost) / depth,
+                        causal_risk=max(parent_rule.causal_risk, rj.causal_risk),
+                        is_collider=(parent_rule.is_collider or rj.is_collider),
                     )
-                )
-                all_masks.append(mij)
+                    all_rules.append(new_rule)
+                    all_masks.append(m_new)
+                    next_level.append((j, new_rule, m_new))
+                    if max_candidates is not None and len(all_rules) >= max_candidates:
+                        hit_cap = True
+                        break
+                if hit_cap:
+                    break
+            prev_level = next_level
 
     if not all_masks:
         return CandidatePool(rules=[], masks=np.zeros((0, n), dtype=np.float64))

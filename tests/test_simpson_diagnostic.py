@@ -146,3 +146,33 @@ def test_iut_calibration_composite_null_branches():
     pool = build_candidate_pool(df, ["g", "a", "b"], max_depth=2, min_support=0.10)
     cal = calibrate_simpson_emm(x, y, pool, metric="q_shift", n_permutations=99, seed=30)
     assert cal.p_value <= 0.02 and cal.p_resid <= 0.02 and cal.p_exp <= 0.02
+
+
+def test_depth3_conjunction_recovery():
+    """Verify arbitrary max_depth >= 3 cleanly discovers a 3-feature conjunction (a1 ∧ a2 ∧ a3)."""
+    rng = np.random.default_rng(1234)
+    n = 500
+    a1 = rng.binomial(1, 0.72, size=n)
+    a2 = rng.binomial(1, 0.72, size=n)
+    a3 = rng.binomial(1, 0.72, size=n)
+    z3 = (a1 == 1) & (a2 == 1) & (a3 == 1)  # ~37% support
+    x = np.where(z3, 2.4, -2.4) + rng.normal(0.0, 0.8, size=n)
+    y = np.where(z3, -4.8, 4.8) + 0.95 * x + rng.normal(0.0, 0.8, size=n)
+    df = pd.DataFrame({
+        "x": x, "y": y,
+        "a1": a1, "a2": a2, "a3": a3,
+        "noise1": rng.binomial(1, 0.5, size=n),
+        "noise2": rng.normal(size=n),
+    })
+
+    res_d2 = diagnose_simpson_emm(df, "x", "y", max_depth=2, n_permutations=49, seed=42)
+    res_d3 = diagnose_simpson_emm(df, "x", "y", max_depth=3, n_permutations=49, seed=42)
+
+    assert res_d3["status"] == "SIMPSON_REVERSAL_ALERT"
+    assert res_d3["cal_q_rev"].p_value <= 0.05
+    assert res_d3["cal_q_shift"].p_value <= 0.05
+    assert set(res_d3["top_q_rev"][0].rule.columns) == {"a1", "a2", "a3"}
+    assert set(res_d3["top_q_shift"][0].rule.columns) == {"a1", "a2", "a3"}
+    assert len(res_d3["top_q_rev"][0].rule.predicates) == 3
+    # Depth-3 strictly beats depth-2 on the planted 3-feature conjunction
+    assert res_d3["top_q_rev"][0].q_rev > res_d2["top_q_rev"][0].q_rev + 2.0

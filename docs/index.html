@@ -172,7 +172,7 @@
         <h1>simpson-emm: When the Whole Disagrees with Its Parts</h1>
         <p class="subtitle">
           Exceptional Model Mining as a Calibrated Diagnostic for Simpson's Paradox &amp; Good–Mittal Amalgamation Paradoxes.
-          Runs live in your browser (depth-2 search + HC3 SEs + Intersection–Union permutation calibration) and explores all paper benchmarks.
+          Runs live in your browser (selectable rule depth 1–5 + HC3 SEs + Intersection–Union permutation calibration) and explores all paper benchmarks.
         </p>
         <div class="hero-badges">
           <a class="badge" href="https://github.com/samwalrus/simpson-emm" target="_blank" rel="noopener">GitHub: samwalrus/simpson-emm</a>
@@ -222,7 +222,8 @@
         <div id="syn-controls" style="display:none; margin-top:10px;">
           <label class="field" for="syn-preset">Synthetic Scenario</label>
           <select id="syn-preset">
-            <option value="conj">Composite Conjunction (a1=1 ∧ a2=1)</option>
+            <option value="conj">2-Feature Conjunction (a1=1 ∧ a2=1)</option>
+            <option value="conj3">3-Feature Conjunction (a1=1 ∧ a2=1 ∧ a3=1)</option>
             <option value="three_group">3-Group Simpson's Paradox</option>
             <option value="intercept_null">Pure Intercept Null (Δ≠0, Balanced X)</option>
             <option value="exposure_null">Pure Exposure Null (μ_X≠0, Δ=0)</option>
@@ -249,10 +250,13 @@
 
         <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:8px;">
           <div>
-            <label class="field" for="opt-depth">Rule Depth</label>
+            <label class="field" for="opt-depth">Max Features / Rule</label>
             <select id="opt-depth">
-              <option value="1">Depth 1 (atomic)</option>
-              <option value="2" selected>Depth 2 (a₁ ∧ a₂)</option>
+              <option value="1">1 feature (atomic)</option>
+              <option value="2" selected>2 features (a₁ ∧ a₂)</option>
+              <option value="3">3 features (a₁ ∧ a₂ ∧ a₃)</option>
+              <option value="4">4 features (up to 4)</option>
+              <option value="5">5 features (up to 5)</option>
             </select>
           </div>
           <div>
@@ -511,7 +515,7 @@ function quantile(arr, q) {
   return s[lo] + (s[hi] - s[lo]) * (pos - lo);
 }
 
-function buildCandidates(rows, featureCols, maxDepth = 2, minSupport = 0.08) {
+function buildCandidates(rows, featureCols, maxDepth = 2, minSupport = 0.08, maxCandidates = 4000) {
   const n = rows.length;
   const minN = Math.max(10, Math.floor(n * minSupport));
   const maxN = n - minN;
@@ -529,7 +533,7 @@ function buildCandidates(rows, featureCols, maxDepth = 2, minSupport = 0.08) {
           if (vals[i] === u) { mask[i] = 1; cnt++; }
         }
         if (cnt >= minN && cnt <= maxN) {
-          atomics.push({ id: `${col}=${u}`, cols: [col], mask });
+          atomics.push({ id: `${col}=${u}`, cols: [col], mask, cnt });
         }
       }
     } else {
@@ -545,38 +549,57 @@ function buildCandidates(rows, featureCols, maxDepth = 2, minSupport = 0.08) {
           if (vals[i] <= t) { mLe[i] = 1; cLe++; } else { mGt[i] = 1; }
         }
         if (cLe >= minN && cLe <= maxN) {
-          atomics.push({ id: `${col}<=${key}`, cols: [col], mask: mLe });
-          atomics.push({ id: `${col}>${key}`, cols: [col], mask: mGt });
+          atomics.push({ id: `${col}<=${key}`, cols: [col], mask: mLe, cnt: cLe });
+          atomics.push({ id: `${col}>${key}`, cols: [col], mask: mGt, cnt: n - cLe });
         }
       }
     }
   }
 
+  function maskKey(mask) {
+    let k = "";
+    for (let i = 0; i < n; i++) k += mask[i];
+    return k;
+  }
+
   const allRules = [...atomics];
-  if (maxDepth >= 2) {
-    for (let i = 0; i < atomics.length; i++) {
-      for (let j = i + 1; j < atomics.length; j++) {
-        if (atomics[i].cols[0] === atomics[j].cols[0]) continue;
-        const m1 = atomics[i].mask, m2 = atomics[j].mask;
-        const m = new Uint8Array(n);
-        let cnt = 0;
-        for (let k = 0; k < n; k++) {
-          const v = m1[k] & m2[k];
-          m[k] = v; cnt += v;
-        }
-        if (cnt >= minN && cnt <= maxN) {
-          allRules.push({ id: `${atomics[i].id} ∧ ${atomics[j].id}`, cols: [atomics[i].cols[0], atomics[j].cols[0]], mask: m });
+  const seenExact = new Set(atomics.map(r => maskKey(r.mask)));
+  let capped = false;
+
+  if (maxDepth >= 2 && atomics.length >= 2) {
+    let prevLevel = atomics.map((r, idx) => ({ lastIdx: idx, rule: r }));
+    for (let d = 2; d <= maxDepth && prevLevel.length > 0 && !capped; d++) {
+      const nextLevel = [];
+      for (let p = 0; p < prevLevel.length && !capped; p++) {
+        const { lastIdx, rule: parent } = prevLevel[p];
+        const pCols = new Set(parent.cols);
+        const m1 = parent.mask;
+        for (let j = lastIdx + 1; j < atomics.length; j++) {
+          const aj = atomics[j];
+          if (pCols.has(aj.cols[0])) continue;
+          const m2 = aj.mask;
+          const m = new Uint8Array(n);
+          let cnt = 0;
+          for (let k = 0; k < n; k++) {
+            const v = m1[k] & m2[k];
+            m[k] = v; cnt += v;
+          }
+          if (cnt < minN || cnt > maxN) continue;
+          const key = maskKey(m);
+          if (seenExact.has(key)) continue;
+          seenExact.add(key);
+          const newRule = { id: `${parent.id} ∧ ${aj.id}`, cols: [...parent.cols, aj.cols[0]], mask: m, cnt };
+          allRules.push(newRule);
+          nextLevel.push({ lastIdx: j, rule: newRule });
+          if (allRules.length >= maxCandidates) { capped = true; break; }
         }
       }
+      prevLevel = nextLevel;
     }
   }
 
   // Deduplicate exact complement partitions (keep smaller-support representative)
-  allRules.sort((a, b) => {
-    let sa = 0, sb = 0;
-    for (let i = 0; i < n; i++) { sa += a.mask[i]; sb += b.mask[i]; }
-    return sa - sb;
-  });
+  allRules.sort((a, b) => a.cnt - b.cnt);
   const seen = new Set();
   const dedup = [];
   for (const r of allRules) {
@@ -586,6 +609,7 @@ function buildCandidates(rows, featureCols, maxDepth = 2, minSupport = 0.08) {
     seen.add(k1);
     dedup.push(r);
   }
+  dedup.capped = capped;
   return dedup;
 }
 
@@ -812,6 +836,16 @@ function generateSynthetic(preset, rho, delta, dbeta, sigma) {
       r.a1 = String(a1); r.a2 = String(a2);
       r.noise_cat = rng() < 0.5 ? "A" : "B";
       r.noise_num = Number(randn(rng).toFixed(2));
+    } else if (preset === "conj3") {
+      const a1 = rng() < 0.72 ? 1 : 0;
+      const a2 = rng() < 0.72 ? 1 : 0;
+      const a3 = rng() < 0.72 ? 1 : 0;
+      const z = (a1 === 1 && a2 === 1 && a3 === 1) ? 1 : 0;
+      x = (z ? rho : -rho) + sigma * randn(rng);
+      y = (z ? delta : -delta) + (0.95 + dbeta * z) * x + sigma * randn(rng);
+      r.a1 = String(a1); r.a2 = String(a2); r.a3 = String(a3);
+      r.noise_cat = rng() < 0.5 ? "A" : "B";
+      r.noise_num = Number(randn(rng).toFixed(2));
     } else if (preset === "three_group") {
       const g = i % 3;
       const mx = [-1.4, 0.0, 1.4][g] * rho;
@@ -895,7 +929,8 @@ function loadDataset(key) {
     state.allFeatures = Object.keys(state.rows[0]).filter(c => c !== "X" && c !== "Y");
     state.hiddenSet = new Set();
     const notes = {
-      conj: "Composite confounder Z* = (a1=1 ∧ a2=1): Depth-1 misses it; Depth-2 recovers the exact conjunction!",
+      conj: "2-feature confounder Z* = (a1=1 ∧ a2=1): Depth-1 misses it; set Max Features = 2 to recover it!",
+      conj3: "3-feature confounder Z* = (a1=1 ∧ a2=1 ∧ a3=1): Switch Max Features from 2 → 3 to watch the exact 3-way rule jump to Rank #1!",
       three_group: "3-Group Simpson's Paradox: notice how binary Q_Rev can be 0 while Q_Shift fires strongly!",
       intercept_null: "Pure Intercept Shift (Δ≠0, balanced X): Residual-only permutation spikes, while IUT p_amalg stays calm!",
       exposure_null: "Pure Exposure Shift (μ_X≠0, Δ=0): Exposure-only permutation spikes, while IUT p_amalg stays calm!",
@@ -990,7 +1025,7 @@ function runDiagnostic() {
   document.getElementById("kpi-ps").textContent = `p=${cal.pShift.toFixed(3)} (r=${cal.pShR.toFixed(2)}, e=${cal.pShE.toFixed(2)})`;
   document.getElementById("kpi-qr").textContent = maxRevRec ? maxRevRec.qRev.toFixed(2) : "0.00";
   document.getElementById("kpi-pr").textContent = `p=${cal.pRev.toFixed(3)} (r=${cal.pRevR.toFixed(2)}, e=${cal.pRevE.toFixed(2)})`;
-  document.getElementById("part-count-tag").textContent = `${rules.length} deduplicated partitions`;
+  document.getElementById("part-count-tag").textContent = `${rules.length} deduplicated partitions` + (rules.capped ? " (capped at 4,000)" : "");
 
   renderRulesTable();
   renderSelectedPartition();
@@ -1380,6 +1415,7 @@ document.getElementById("btn-run").onclick = runDiagnostic;
 
 const PRESET_DEFAULTS = {
   conj: [2.2, -4.5, 0.0, 0.8],
+  conj3: [2.4, -4.8, 0.0, 0.8],
   three_group: [1.5, -4.5, 0.0, 0.8],
   intercept_null: [0.0, 4.0, 0.0, 1.0],
   exposure_null: [3.0, 0.0, 0.0, 1.0],

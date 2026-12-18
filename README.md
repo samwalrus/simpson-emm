@@ -21,7 +21,7 @@ When you fit a pooled linear regression $`Y \sim X`$ across a dataset, an unmode
 | `+0.8` | `0.0` | `0.0` | Yes | `Q_Shift` | Spurious pooled trend |
 | `+0.8` | `+0.2` | `+1.4` | **No** | **Neither (`0`)** | Ordinary effect modification (heterogeneity) |
 
-`simpson-emm` searches atomic (depth-1) and conjunctive (depth-2, $`a_1 \wedge a_2`$) symbolic partitions $`(S, \neg S)`$ and scores each partition using:
+`simpson-emm` searches atomic (depth-1) and conjunctive (up to any chosen `max_depth`, e.g. $`a_1 \wedge a_2`$ or $`a_1 \wedge a_2 \wedge a_3`$) symbolic partitions $`(S, \neg S)`$ and scores each partition using:
 - **`Q_Rev(S)`** — scale-invariant, complement-symmetric score for **classical two-sided sign reversals** ($`\mathrm{sign}(\hat{\beta}_S) = \mathrm{sign}(\hat{\beta}_{\neg S}) \neq \mathrm{sign}(\hat{\beta}_D)`$).
 - **`Q_Shift(S)`** — scale-invariant, complement-symmetric score for **general Good–Mittal amalgamation paradoxes** (both $`\hat{\beta}_S`$ and $`\hat{\beta}_{\neg S}`$ strictly above or strictly below $`\hat{\beta}_D`$), catching multi-group ($`K \ge 3`$) paradoxes and non-reversing distortion.
 - **Composite-Null Intersection–Union Calibration (`p_amalg`)** — pairs residual permutation ($`p_{\mathrm{resid}}`$) with exposure permutation ($`p_{\mathrm{exp}}`$, which preserves arbitrary group intercept differences $`f(W)`$) and reports $`p_{\mathrm{amalg}} = \max(p_{\mathrm{resid}}, p_{\mathrm{exp}})`$, preventing false alarms under pure group-intercept shifts, pure exposure shifts, ordinary effect modification, and large depth-2 search spaces.
@@ -77,7 +77,8 @@ CLI options:
 - `--x`, `--y`: numeric exposure and outcome column names (required).
 - `--features COL1 COL2 ...`: optional explicit list of descriptor columns to search (defaults to all other columns).
 - `--hide COL1 ...`: columns to exclude from the search.
-- `--depth {1,2}`: maximum conjunction depth (default `2`).
+- `--depth INT`: maximum number of features per rule / conjunction depth (any integer ≥ 1, default `2`; e.g. `--depth 3` searches up to 3-feature conjunctions).
+- `--max-candidates INT`: safety cap on candidate rules for deeper searches (default `10000`; `0` for unlimited).
 - `--min-support FLOAT`: minimum subgroup support fraction (default `0.08`).
 - `--perms INT`: permutations per branch for `p_amalg` (default `199`; use `499` for publication runs).
 
@@ -98,7 +99,7 @@ res = diagnose_simpson_emm(
     x_col="bill_length_mm",
     y_col="bill_depth_mm",
     feature_cols=["island", "sex", "flipper_length_mm", "body_mass_g"],  # species hidden!
-    max_depth=2,
+    max_depth=2,          # set to 1, 2, 3, ... for max features per rule
     n_permutations=199,
 )
 
@@ -163,7 +164,7 @@ An alert from `simpson-emm` is an **exploratory warning**, not an automatic inst
 ## Interactive Single-File Web Demo ([Live Demo](https://samwalrus.github.io/simpson-emm/))
 
 Visit **[https://samwalrus.github.io/simpson-emm/](https://samwalrus.github.io/simpson-emm/)** or open [`docs/index.html`](docs/index.html) locally in any modern browser (no server, build step, or internet connection needed):
-- **Tab 1 — Live Diagnostic Playground:** Run depth-1/depth-2 `simpson-emm` live in-browser on Palmer Penguins (with one-click `species` hiding), Fisher's Iris, Statlog Heart, an interactive synthetic paradox slider lab, or **your own uploaded CSV file** (100% local in your browser). Click any rule row to inspect $`(S, \neg S)`$ trend lines and the exact Proposition 1 decomposition bar.
+- **Tab 1 — Live Diagnostic Playground:** Run `simpson-emm` live in-browser with selectable **Max Features / Rule (1–5)** on Palmer Penguins (with one-click `species` hiding), Fisher's Iris, Statlog Heart, an interactive synthetic paradox slider lab (including 2- and 3-feature conjunctions), or **your own uploaded CSV file** (100% local in your browser). Click any rule row to inspect $`(S, \neg S)`$ trend lines and the exact Proposition 1 decomposition bar.
 - **Tab 2 — Paper Benchmarks:** Interactive exploration of all 13 synthetic regimes, the composite-null residual-only vs. exposure-only vs. IUT ablation, the 3-group ρ-sweep, and the 95 → 7,850 partition scaling curve.
 - **Tab 3 — Real-World Suite & Guide:** Interactive 6-dataset dashboard (`w_B` vs. `Q_Shift`) and the Good–Mittal taxonomy reference.
 

@@ -19,7 +19,8 @@ def main(argv=None) -> int:
     parser.add_argument("--y", required=True, help="Numeric outcome column (Y).")
     parser.add_argument("--features", nargs="+", default=None, help="Descriptor columns to search (default: all other columns).")
     parser.add_argument("--hide", nargs="+", default=[], help="Columns to exclude (e.g., to test hidden-group reconstruction).")
-    parser.add_argument("--depth", type=int, default=2, choices=[1, 2], help="Max rule conjunction depth (1 or 2; default: 2).")
+    parser.add_argument("--depth", type=int, default=2, help="Max features per rule / conjunction depth (>= 1; default: 2).")
+    parser.add_argument("--max-candidates", type=int, default=10000, help="Max candidate rules to evaluate (default: 10000; 0 for unlimited).")
     parser.add_argument("--min-support", type=float, default=0.08, help="Minimum subgroup support fraction (default: 0.08).")
     parser.add_argument("--perms", type=int, default=199, help="Permutations per IUT branch (default: 199).")
     parser.add_argument("--top-k", type=int, default=5, help="Number of top partitions to display (default: 5).")
@@ -40,6 +41,7 @@ def main(argv=None) -> int:
         n_permutations=args.perms,
         top_k=args.top_k,
         seed=args.seed,
+        max_candidates=None if args.max_candidates <= 0 else args.max_candidates,
     )
 
     print(f"Dataset: {args.csv} (n={res['n']}, depth<={args.depth}, partitions={res['n_partitions_tested']})")

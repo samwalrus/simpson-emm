@@ -596,6 +596,7 @@ def diagnose_simpson_emm(
     n_permutations: int = 199,
     top_k: int = 5,
     seed: int = 42,
+    max_candidates: Optional[int] = 10000,
 ) -> Dict:
     """High-level one-call diagnostic for Simpson's and amalgamation paradoxes.
 
@@ -609,7 +610,7 @@ def diagnose_simpson_emm(
     feature_cols : sequence of str, optional
         Candidate descriptive columns to search. Defaults to all columns except x_col and y_col.
     max_depth : int, default=2
-        Maximum conjunction depth (1 for atomic rules, 2 for pairs a1 AND a2).
+        Maximum number of features per rule / conjunction depth (any integer >= 1, e.g. 1, 2, 3, 4).
     min_support : float, default=0.08
         Minimum subgroup support fraction in (0, 0.5).
     n_permutations : int, default=199
@@ -618,13 +619,17 @@ def diagnose_simpson_emm(
         Number of top partitions to return per measure.
     seed : int, default=42
         Random seed for reproducible permutation calibration.
+    max_candidates : int, optional, default=10000
+        Safety cap on candidate rules generated for deeper searches (pass None for unlimited).
     """
     cols = list(feature_cols) if feature_cols is not None else [c for c in df.columns if c not in (x_col, y_col)]
     sub = df[[x_col, y_col] + cols].dropna().reset_index(drop=True)
     x = sub[x_col].to_numpy(dtype=np.float64)
     y = sub[y_col].to_numpy(dtype=np.float64)
 
-    pool = build_candidate_pool(sub, cols, max_depth=max_depth, min_support=min_support)
+    pool = build_candidate_pool(
+        sub, cols, max_depth=max_depth, min_support=min_support, max_candidates=max_candidates
+    )
     top_rev = score_simpson_emm(x, y, pool, rank_by="q_rev", min_part_n=min_part_n, use_hc3=True)
     top_shift = score_simpson_emm(x, y, pool, rank_by="q_shift", min_part_n=min_part_n, use_hc3=True)
     conv_sig = analyze_conventional_emm_signatures(x, y, pool, top_k=top_k, min_part_n=min_part_n)
